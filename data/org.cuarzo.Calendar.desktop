@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Calendar
+GenericName=Calendar
+Comment=Keep track of your events, with alerts even while it's closed
+Exec=cz-calendar
+Icon=xfcalendar
+Categories=Office;Calendar;Utility;
+StartupWMClass=org.cuarzo.Calendar
+Keywords=Calendar;Event;Reminder;Alert;Agenda;Schedule;

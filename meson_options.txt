@@ -1,0 +1,4 @@
+option('app',
+       type : 'boolean',
+       value : true,
+       description : 'Build the app (cz-calendar), not only its alerts task (cz-calendar-alerts, for cz-taskd)')
