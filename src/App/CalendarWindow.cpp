@@ -1,4 +1,8 @@
 #include <App/CalendarWindow.h>
+#include <Model/ICal.h>
+#include <CZ/AK/Nodes/AKFormRow.h>
+#include <CZ/AK/Nodes/AKFormSection.h>
+#include <CZ/Marco/Nodes/MPopUpButton.h>
 #include <App/InfoPopover.h>
 #include <App/App.h>
 #include <CZ/Marco/Roles/MHelpTag.h>
@@ -132,7 +136,18 @@ CalendarWindow::CalendarWindow() noexcept
     searchLine.setVisible(false);
     searchResults.setVisible(false);
 
-    App::OnChanged().subscribe(this, [this]{ reloadViews(); });
+    App::OnChanged().subscribe(this, [this]{
+        if (!m_selectCalendar.empty() && App::Data().calendar(m_selectCalendar))
+        {
+            calendars.select(m_selectCalendar);
+            m_selectCalendar.clear();
+        }
+
+        reloadViews();
+    });
+    App::OnProblem().subscribe(this, [this](const std::string &account, const std::string &text){
+        problem("“" + account + "” couldn’t be updated.", text);
+    });
 
     // The menu bar's: shown while it's the active window
     onStatesChanged.subscribe(this, [this](const auto &){
@@ -184,6 +199,9 @@ void CalendarWindow::buildSidebar() noexcept
     sidebar.content.layout().setFlex(1.f);
     calendars.onContextMenu = [this](const std::string &id, const CZPointerButtonEvent &e){ showCalendarMenu(id, e); };
     calendars.onRename = [this](const std::string &id){ later([this, id]{ renameCalendar(id); }); };
+    calendars.onMove = [this](const std::string &id, const std::string &account, const std::string &before){
+        later([=, this]{ moveCalendar(id, account, before); });
+    };
 
     renameField.layout().setPositionType(YGPositionTypeAbsolute);
     renameField.setVisible(false);
@@ -233,7 +251,7 @@ void CalendarWindow::buildToolbar() noexcept
 void CalendarWindow::layoutEvent(const CZLayoutEvent &e)
 {
     MToplevel::layoutEvent(e);
-    const float width { float(main.worldRect().width()) };
+    const float width { main.layout().calculatedWidth() }; // Its new one (worldRect() is still the old)
     modes.layout().setPosition(YGEdgeLeft, std::max(120.f, (width - 256.f) * 0.5f));
     modes.layout().setPosition(YGEdgeTop, (ToolbarHeight - AKSegmentedControl::Height) * 0.5f);
 }
@@ -429,10 +447,14 @@ std::string CalendarWindow::defaultCalendar() const noexcept
 {
     const Store &store { App::Data() };
 
-    if (store.calendar(calendars.selected()))
-        return calendars.selected();
+    if (const Calendar *c { store.calendar(calendars.selected()) }; c && !c->readOnly)
+        return c->id;
 
-    return store.calendars.empty() ? std::string() : store.calendars.front().id;
+    for (const Calendar &c : store.calendars)
+        if (!c.readOnly)
+            return c.id;
+
+    return {};
 }
 
 void CalendarWindow::openEvent(const Selection &selection, AKNode &view, const SkRect &rect, bool editTitle, bool grab) noexcept
@@ -498,8 +520,8 @@ void CalendarWindow::openEventNow(const Selection &selection, AKNode &view, cons
 void CalendarWindow::createEvent(Time start, Time end, bool allDay, AKNode &view, const SkRect &rect) noexcept
 {
     Event e;
-    e.id = Store::NewId();
     e.calendar = defaultCalendar();
+    e.id = App::Data().newEventId(e.calendar);
     e.title = "New Event";
     e.start = start;
     e.end = end;
@@ -529,8 +551,8 @@ void CalendarWindow::newEventFromToolbar() noexcept
         setMode(ViewMode::Day);
 
     Event e;
-    e.id = Store::NewId();
     e.calendar = defaultCalendar();
+    e.id = App::Data().newEventId(e.calendar);
     e.title = "New Event";
     e.start = start;
     e.end = start + 3600;
@@ -554,7 +576,7 @@ void CalendarWindow::changeOccurrence(const Selection &selection, const std::str
 {
     const auto o { resolve(selection) };
 
-    if (!o)
+    if (!o || !App::Data().editable(*o->event))
         return;
 
     const std::string id { o->event->id };
@@ -564,6 +586,18 @@ void CalendarWindow::changeOccurrence(const Selection &selection, const std::str
     changed.start = o->start;
     changed.end = o->end;
     change(changed);
+    RepeatFromStart(changed, o->start);
+
+    // An event's id tells where it is in its account: another calendar, another event. And a
+    // changed occurrence of a series that now repeats is a series of its own
+    const bool moved { changed.calendar != o->event->calendar };
+
+    if (moved || (changed.occurrenceOf != 0 && changed.repeat != Repeat::None))
+    {
+        changed.madeFrom = id;
+        changed.id = App::Data().newEventId(changed.calendar);
+        changed.occurrenceOf = 0;
+    }
 
     const auto done { [this, then](const Selection &result){
         m_selection = result;
@@ -579,11 +613,11 @@ void CalendarWindow::changeOccurrence(const Selection &selection, const std::str
             if (Event *e { store.event(id) })
                 *e = changed;
         });
-        done({ id, changed.start });
+        done({ changed.id, changed.start });
         return;
     }
 
-    const Time occurrenceStart { o->start };
+    const Time occurrenceStart { o->start }, seriesStart { o->event->start };
     const int64_t occurrenceDay { DayNumber(DayOf(o->start)) };
 
     ask("You're changing a repeating event.", "Do you want to change only this occurrence of the event, or this and all future occurrences?",
@@ -595,9 +629,24 @@ void CalendarWindow::changeOccurrence(const Selection &selection, const std::str
         {
             // Only this one: an event of its own, and a hole in the series
             Event single { changed };
-            single.id = Store::NewId();
+
+            // In an Internet account it stays in the series, as its changed occurrence
+            if (const auto r { App::Data().resources.find(id) }; !moved && r != App::Data().resources.end())
+            {
+                single.id = ICal::OccurrenceId(r->second.ics, id, occurrenceStart);
+                single.occurrenceOf = occurrenceDay;
+            }
+            else
+            {
+                single.id = App::Data().newEventId(single.calendar);
+                single.madeFrom = id;
+            }
+
             single.repeat = Repeat::None;
             single.repeatUntil = 0;
+            single.repeatEvery = 1;
+            single.repeatDays = 0;
+            single.repeatWeek = 0;
             single.exceptions.clear();
 
             App::Edit(name, [id, occurrenceDay, single](Store &store){
@@ -610,42 +659,50 @@ void CalendarWindow::changeOccurrence(const Selection &selection, const std::str
         }
 
         // This and the following ones: the series ends before it, a new one starts with it
-        App::Edit(name, [id, occurrenceStart, occurrenceDay, changed](Store &store){
+        const bool whole { occurrenceStart == seriesStart };
+        Event next { changed };
+
+        if (!whole)
+        {
+            next.madeFrom = id;
+            next.id = App::Data().newEventId(next.calendar);
+        }
+
+        App::Edit(name, [id, whole, occurrenceDay, next { next }](Store &store) mutable {
             Event *e { store.event(id) };
 
             if (!e)
                 return;
 
-            const bool sameDay { DayNumber(DayOf(changed.start)) == occurrenceDay };
-            std::vector<int64_t> later;
+            // Occurrences deleted from then on stay deleted (a day later if it's moved a day later)
+            std::vector<int64_t> deleted;
 
             for (int64_t day : e->exceptions)
-                if (day > occurrenceDay)
-                    later.push_back(day);
+                if (whole || day > occurrenceDay)
+                    deleted.push_back(day);
 
-            if (occurrenceStart == e->start)
+            next.exceptions = MoveExceptions(*e, deleted, occurrenceDay, DayNumber(DayOf(next.start)));
+
+            // Occurrences changed before are told by their date in the series: not any more
+            const bool sameDates { next.id == id && e->start == next.start && e->allDay == next.allDay && e->repeat == next.repeat };
+
+            if (!sameDates)
             {
-                const auto keep { e->exceptions };
-                *e = changed;
-                e->exceptions = sameDay ? keep : std::vector<int64_t>{};
+                store.detachOccurrences(id, whole ? INT64_MIN : occurrenceDay + 1, next.calendar);
+                e = store.event(id);
+            }
+
+            if (whole)
+            {
+                *e = next;
                 return;
             }
 
-            Event next { changed };
-            next.id = Store::NewId();
-            next.exceptions = sameDay ? later : std::vector<int64_t>{};
             e->repeatUntil = occurrenceDay - 1;
             store.events.push_back(next);
         });
 
-        // The new series' id (or the same, changed from its first)
-        const Store &store { App::Data() };
-        std::string resultId { id };
-
-        if (const Event *e { store.event(id) }; e && e->start != changed.start && !store.events.empty() && store.events.back().start == changed.start)
-            resultId = store.events.back().id;
-
-        done({ resultId, changed.start });
+        done({ next.id, changed.start });
     });
 }
 
@@ -661,7 +718,7 @@ void CalendarWindow::deleteSelection() noexcept
 {
     const auto o { resolve(m_selection) };
 
-    if (!o)
+    if (!o || !App::Data().editable(*o->event))
         return;
 
     if (m_popover)
@@ -696,7 +753,10 @@ void CalendarWindow::deleteSelection() noexcept
             else if (first)
                 std::erase_if(store.events, [&id](const Event &x){ return x.id == id; });
             else
+            {
                 e->repeatUntil = day - 1;
+                store.detachOccurrences(id, day, {}); // The changed ones too
+            }
         });
 
         m_selection = {};
@@ -706,8 +766,91 @@ void CalendarWindow::deleteSelection() noexcept
 
 /* ----------------------------------------- Calendars ----------------------------------------- */
 
+void CalendarWindow::problem(const std::string &title, const std::string &message) noexcept
+{
+    later([this, title, message]{
+        auto d { std::make_unique<MDialog>(title, message) };
+        d->setIcon("calendar_month", AKTheme::SystemRed);
+        d->addButton("OK", MDialog::Role::Default);
+        dialog(std::move(d));
+    });
+}
+
+void CalendarWindow::newCalendarIn(const std::vector<std::pair<std::string, std::string>> &accounts) noexcept
+{
+    auto dialog { std::make_unique<MDialog>("New Calendar", "In an Internet account, it’s made in its server and shown on all your devices.") };
+    dialog->setIcon("calendar_month", AKTheme::SystemRed);
+    MDialog *d { dialog.get() };
+
+    auto &name { d->own(std::make_unique<AKTextInput>("Name", &d->content)) };
+    auto &section { d->own(std::make_unique<AKFormSection>("", &d->content)) };
+    auto &row { d->own(std::make_unique<AKFormRow>("Location", &section.card)) };
+
+    // Where the selected calendar is
+    std::vector<std::string> places { "On This Computer" };
+    size_t place { 0 };
+    const Calendar *selected { App::Data().calendar(calendars.selected()) };
+
+    for (const auto &[id, title] : accounts)
+    {
+        if (selected && selected->account == id)
+            place = places.size();
+
+        places.push_back(title);
+    }
+
+    auto &where { d->own(std::make_unique<MPopUpButton>(places, &row.trailing)) };
+    where.setSelectedIndex(place);
+    section.updateSeparators();
+
+    d->addButton("Cancel", MDialog::Role::Cancel);
+    auto &create { d->addButton("Create", MDialog::Role::Default, [this, accounts, &name, &where]{
+        if (name.text().empty())
+            return false;
+
+        const auto &colors { ColorChoices() };
+        Calendar cal;
+        cal.id = Store::NewId();
+        cal.name = name.text();
+        cal.color = colors[App::Data().calendars.size() % colors.size()].color;
+        const size_t index { where.selectedIndex() };
+
+        later([this, cal, account { index > 0 && index <= accounts.size() ? accounts[index - 1].first : std::string() }]{
+            setSidebarShown(true);
+
+            if (account.empty())
+            {
+                App::Edit("New Calendar", [cal](Store &store){ store.calendars.insert(
+                    std::find_if(store.calendars.begin(), store.calendars.end(), [](const Calendar &c){ return c.remote(); }), cal); });
+                calendars.select(cal.id);
+                return;
+            }
+
+            App::CreateRemoteCalendar(account, cal.name, cal.color, [this, name { cal.name }](const std::string &error, const std::string &id){
+                if (error.empty())
+                    m_selectCalendar = id;
+                else
+                    problem("The calendar “" + name + "” couldn’t be created.", error);
+            });
+        });
+        return true;
+    }) };
+    create.setEnabled(false);
+    name.onTextChanged.subscribe(d, [&create](const std::string &text){ create.setEnabled(!text.empty()); });
+    name.onSubmit.subscribe(d, [this, d](const std::string &){ later([this, d]{ if (m_dialog.get() == d && d->mapped()) d->accept(); }); });
+
+    this->dialog(std::move(dialog));
+    name.focus();
+}
+
 void CalendarWindow::newCalendar() noexcept
 {
+    if (const auto accounts { App::Accounts() }; !accounts.empty())
+    {
+        newCalendarIn(accounts);
+        return;
+    }
+
     const auto &colors { ColorChoices() };
     Calendar cal;
     cal.id = Store::NewId();
@@ -723,6 +866,10 @@ void CalendarWindow::newCalendar() noexcept
 void CalendarWindow::renameCalendar(const std::string &id) noexcept
 {
     const Store &store { App::Data() };
+
+    if (const Calendar *c { store.calendar(id) }; !c || c->readOnly)
+        return;
+
     size_t index { 0 };
 
     while (index < store.calendars.size() && store.calendars[index].id != id)
@@ -763,20 +910,106 @@ void CalendarWindow::finishRename(bool keep) noexcept
         });
 }
 
+/// @p id is the only calendar on this computer.
+static bool onlyLocal(const std::string &id) noexcept
+{
+    const auto &all { App::Data().calendars };
+    return std::none_of(all.begin(), all.end(), [&id](const Calendar &c){ return !c.remote() && c.id != id && !App::Busy(c.id); });
+}
+
+void CalendarWindow::moveCalendar(const std::string &id, const std::string &account, const std::string &before) noexcept
+{
+    const Store &store { App::Data() };
+    const Calendar *cal { store.calendar(id) };
+
+    if (!cal || App::Busy(id))
+        return;
+
+    // Another place in the list
+    if (cal->account == account)
+    {
+        Store placed;
+        placed.calendars = store.calendars;
+        placed.placeCalendar(id, before);
+
+        if (placed.calendars != store.calendars)
+            App::Edit("Move Calendar", [id, before](Store &store){ store.placeCalendar(id, before); });
+
+        return;
+    }
+
+    if (cal->readOnly)
+        return;
+
+    if (!cal->remote() && onlyLocal(id))
+    {
+        problem("This calendar can't be moved.", "There must be at least one calendar on this computer.");
+        return;
+    }
+
+    const std::string from { cal->remote() ? App::AccountName(cal->account) : "" }, to { account.empty() ? "" : App::AccountName(account) };
+    std::string message;
+
+    if (to.empty())
+        message = "It’s kept only on this computer, and deleted from “" + from + "” on all your devices.";
+    else if (from.empty())
+        message = "It’s kept in the account’s server with all its events, and shown on all the devices that use it.";
+    else
+        message = "It’s moved with all its events, and deleted from “" + from + "” on all your devices.";
+
+    if (std::any_of(store.resources.begin(), store.resources.end(), [&id](const auto &r){
+            return r.second.calendar == id && r.second.ics.find("\nATTENDEE") != std::string::npos; }))
+        message += " Some events have guests: they aren’t kept, and the server may tell them the events were cancelled.";
+
+    message += " This can’t be undone.";
+
+    ask("Do you want to move the calendar “" + cal->name + "” to " + (to.empty() ? "this computer" : "“" + to + "”") + "?", message,
+        { "Cancel", "Move" }, [this, id, account, before, name { cal->name }](size_t button){
+        if (button != 1)
+            return;
+
+        App::MoveCalendar(id, account, before, [this, id, name, selected { calendars.selected() == id }](const std::string &error, const std::string &now){
+            if (now != id)
+            {
+                // Still selected (the first one is, once the original is gone)
+                if (selected && (calendars.selected() == id || calendars.selected() == App::Data().calendars.front().id))
+                    calendars.select(now);
+                reloadViews();
+            }
+
+            if (!error.empty())
+                problem(now == id ? "The calendar “" + name + "” couldn’t be moved." : "The calendar “" + name + "” is in both places.", error);
+        });
+    });
+}
+
 void CalendarWindow::deleteCalendar(const std::string &id) noexcept
 {
     const Store &store { App::Data() };
     const Calendar *cal { store.calendar(id) };
 
-    if (!cal)
+    if (!cal || cal->readOnly)
         return;
 
-    if (store.calendars.size() == 1)
+    if (cal->remote())
     {
-        auto d { std::make_unique<MDialog>("This calendar can't be deleted.", "There must be at least one calendar.") };
-        d->setIcon("calendar_month", AKTheme::SystemRed);
-        d->addButton("OK", MDialog::Role::Default);
-        dialog(std::move(d));
+        ask("Are you sure you want to delete the calendar “" + cal->name + "”?",
+            "It’s deleted with all its events from “" + App::AccountName(cal->account) + "”, on all your devices. This can’t be undone.",
+            { "Cancel", "Delete" }, [this, id, name { cal->name }](size_t button){
+            if (button != 1)
+                return;
+
+            App::DeleteRemoteCalendar(id, [this, name](const std::string &error, const std::string &){
+                if (!error.empty())
+                    problem("The calendar “" + name + "” couldn’t be deleted.", error);
+            });
+        });
+        return;
+    }
+
+    if (onlyLocal(id))
+    {
+        problem("This calendar can't be deleted.", "There must be at least one calendar on this computer.");
         return;
     }
 
@@ -807,12 +1040,20 @@ void CalendarWindow::showCalendarMenuNow(const std::string &id, SkPoint p, const
 {
     const Calendar *cal { App::Data().calendar(id) };
 
-    if (!cal)
+    if (!cal || App::Busy(id))
         return;
 
     m_menu.clear();
-    m_menu.addAction("Rename", [this, id]{ later([this, id]{ renameCalendar(id); }); });
-    m_menu.addAction("Delete", [this, id]{ later([this, id]{ deleteCalendar(id); }); });
+
+    if (cal->remote())
+        m_menu.addAction("Refresh", []{ App::Refresh(); });
+
+    if (!cal->readOnly)
+    {
+        m_menu.addAction("Rename", [this, id]{ later([this, id]{ renameCalendar(id); }); });
+        m_menu.addAction("Delete", [this, id]{ later([this, id]{ deleteCalendar(id); }); });
+    }
+
     m_menu.addDivider();
 
     for (const auto &choice : ColorChoices())
@@ -825,6 +1066,15 @@ void CalendarWindow::showCalendarMenuNow(const std::string &id, SkPoint p, const
         }) };
         action.setChecked(cal->color == choice.color);
     }
+
+    // The account's own color, not one of those
+    if (cal->remote() && cal->color != cal->serverColor)
+        m_menu.addAction("Account’s Color", [id]{
+            App::Edit("Change Color", [id](Store &store){
+                if (Calendar *c { store.calendar(id) })
+                    c->color = c->serverColor;
+            });
+        });
 
     // At the pointer
     SkIRect r { SkIRect::MakeXYWH(int(p.x()), int(p.y()), 1, 1) };
@@ -918,6 +1168,7 @@ void CalendarWindow::add(const std::string &id, const std::string &title, const 
 void CalendarWindow::addCommands() noexcept
 {
     const auto hasSelection { [this]{ return bool(resolve(m_selection)); } };
+    const auto canDelete { [this]{ const auto o { resolve(m_selection) }; return o && App::Data().editable(*o->event); } };
 
     add("new-event", "New Event", "⌃N", [this]{ newEventFromToolbar(); });
     add("new-calendar", "New Calendar", "⌥⌃N", [this]{ newCalendar(); });
@@ -925,7 +1176,7 @@ void CalendarWindow::addCommands() noexcept
 
     add("undo", "Undo", "⌃Z", []{ App::Undo(); }, []{ return App::CanUndo(); });
     add("redo", "Redo", "⇧⌃Z", []{ App::Redo(); }, []{ return App::CanRedo(); });
-    add("delete", "Delete", "⌫", [this]{ deleteSelection(); }, hasSelection);
+    add("delete", "Delete", "⌫", [this]{ deleteSelection(); }, canDelete);
     add("get-info", "Get Info", "⌃I", [this]{
         if (const auto o { resolve(m_selection) })
             openEvent(m_selection, header, SkRect::MakeXYWH(17.f, 8.f, 200.f, 40.f));
@@ -940,6 +1191,8 @@ void CalendarWindow::addCommands() noexcept
     add("previous", "Previous", "⌃←", [this]{ step(-1); });
     add("next", "Next", "⌃→", [this]{ step(1); });
     add("sidebar", "Show Calendar List", "", [this]{ setSidebarShown(!m_sidebarShown); }, {}, [this]{ return m_sidebarShown; });
+
+    add("refresh", "Refresh Calendars", "⌃R", []{ App::Refresh(); });
 
     add("minimize", "Minimize", "⌃M", [this]{ setMinimized(); });
     add("zoom-window", "Zoom", "", [this]{ setMaximized(!maximized()); });
@@ -975,7 +1228,7 @@ void CalendarWindow::buildMenuBar() noexcept
     const std::vector<std::pair<std::string, std::vector<std::string>>> menus {
         { "File", { "new-event", "new-calendar", "-", "close" } },
         { "Edit", { "undo", "redo", "-", "delete", "-", "get-info", "-", "find" } },
-        { "View", { "view-day", "view-week", "view-month", "view-year", "-", "today", "previous", "next", "-", "sidebar" } },
+        { "View", { "view-day", "view-week", "view-month", "view-year", "-", "today", "previous", "next", "-", "refresh", "-", "sidebar" } },
         { "Window", { "minimize", "zoom-window" } },
         { "Help", { "help" } } };
 

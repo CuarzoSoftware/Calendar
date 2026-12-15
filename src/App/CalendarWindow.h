@@ -141,9 +141,12 @@ private:
     void updateViews() noexcept;  // Which view is shown
     void setSidebarShown(bool shown) noexcept;
     void newCalendar() noexcept;
+    void newCalendarIn(const std::vector<std::pair<std::string, std::string>> &accounts) noexcept;
+    void problem(const std::string &title, const std::string &message) noexcept;
     void renameCalendar(const std::string &id) noexcept;
     void finishRename(bool keep) noexcept;
     void deleteCalendar(const std::string &id) noexcept;
+    void moveCalendar(const std::string &id, const std::string &account, const std::string &before) noexcept;
     void showCalendarMenu(const std::string &id, const CZ::CZPointerButtonEvent &e) noexcept;
     void showCalendarMenuNow(const std::string &id, SkPoint pos, const CZ::CZInputEvent &press) noexcept;
     void newEventFromToolbar() noexcept;
@@ -164,6 +167,7 @@ private:
     MiniMonth miniMonth { *this, &sidebar.content };
     CZ::AKTextInput renameField { "Name", &sidebar.content }; // Over a calendar's row, while renaming it
     std::string m_renaming;
+    std::string m_selectCalendar; // Made in an Internet account: selected once it comes
 
     CZ::AKSolidColor main { 0xFFFFFFFF, this };
     CZ::AKContainer toolbar { YGFlexDirectionRow, false, &main };

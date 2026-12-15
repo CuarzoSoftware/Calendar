@@ -9,9 +9,13 @@
  * Alerts missed while the computer was off or asleep are shown once it's back, if their event
  * hasn't ended yet. What was last shown is kept in its state directory, so restarting cz-taskd
  * doesn't show them again.
+ *
+ * It also keeps the calendars of the Internet accounts up to date (Syncer), so their events and
+ * alerts are there while Calendar isn't running.
  */
 
-#include <Model/Store.h>
+#include <Model/Remote.h>
+#include <Task/Syncer.h>
 #include <CZ/Taskd/TDTask.h>
 #include <CZ/Taskd/TDAlarm.h>
 #include <CZ/Taskd/TDFileMonitor.h>
@@ -62,6 +66,8 @@ private:
 
         if (!store.load(m_path))
             store = {}; // No file (yet): no events
+
+        LoadRemote(store);
 
         m_store = std::move(store);
         m_task.log()(CZInfo, "{} events in {}", m_store.events.size(), m_path.string());
@@ -246,6 +252,9 @@ private:
 
     // Calendar saved: read again (the next alert may have changed)
     TDFileMonitor m_monitor { m_path, [this](TDFileMonitor*){ reload(); } };
+
+    // The Internet accounts' calendars
+    Syncer m_syncer { m_task, [this]{ reload(); } };
 };
 
 static bool Load(TDTask &task)
@@ -267,4 +276,4 @@ static void Unload(TDTask &)
     // AlertsTask saves its state when destroyed (right after this)
 }
 
-CZ_TASKD_TASK("org.cuarzo.Calendar", "Shows the alerts of Calendar's events", Load, Unload);
+CZ_TASKD_TASK("org.cuarzo.Calendar", "Shows the alerts of Calendar's events and syncs its Internet accounts", Load, Unload);

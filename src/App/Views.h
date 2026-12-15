@@ -3,6 +3,9 @@
 
 #include <Model/Store.h>
 #include <CZ/AK/Nodes/AKCanvas.h>
+#include <CZ/Core/CZTimer.h>
+#include <chrono>
+#include <map>
 #include <functional>
 #include <optional>
 #include <string>
@@ -181,7 +184,10 @@ private:
     Day m_followed {};
 };
 
-/// The calendars, in the sidebar: their boxes show or hide their events.
+/**
+ * The calendars, in the sidebar: their boxes show or hide their events, and dragging them orders
+ * them or moves them to another account. The ones being synced have a spinner.
+ */
 class CalendarList final : public CalView
 {
 public:
@@ -192,20 +198,55 @@ public:
     const std::string &selected() const noexcept { return m_selected; }
     void select(const std::string &id) noexcept;
 
-    /// Where row @p index is (to edit its name over it).
+    /// Where the row of calendar @p index is (to edit its name over it).
     SkRect rowRect(size_t index) const noexcept;
     static constexpr float RowHeight { 28.f }, Top { 30.f };
 
     std::function<void(const std::string &id, const CZ::CZPointerButtonEvent &e)> onContextMenu;
     std::function<void(const std::string &id)> onRename;
 
+    /// Dropped in @p account (empty: this computer), before its calendar @p before (empty: after the last).
+    std::function<void(const std::string &id, const std::string &account, const std::string &before)> onMove;
+
 protected:
     void draw(SkCanvas &c, const SkSize &size) override;
     void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
+    void pointerMoveEvent(const CZ::CZPointerMoveEvent &e) override;
+    void pointerScrollEvent(const CZ::CZPointerScrollEvent &e) override;
 
 private:
     std::optional<size_t> rowAt(const SkPoint &p) const noexcept;
+
+    /// Top of the row of calendar @p index (not scrolled). Each account's follow a header.
+    float rowTop(size_t index) const noexcept;
     std::string m_selected;
+    float m_scroll { 0.f };
+
+    void drawRow(SkCanvas &c, const Calendar &cal, const SkRect &row, bool selected) noexcept;
+
+    /* Dragging */
+
+    /// Where it'd go: before the calendar at @p index (or after the last one of @p account).
+    struct Drop { std::string account; size_t index; };
+    std::optional<Drop> dropAt(const SkPoint &p) const noexcept;
+    void endDrag() noexcept;
+
+    std::string m_pressed;      // The calendar pressed
+    SkPoint m_pressPos {};
+    bool m_dragging { false };
+    CZ::CZTimer m_dragScroll;   // While it's over the top or bottom
+
+    /* Spinners */
+
+    using Clock = std::chrono::steady_clock;
+    struct Spin { Clock::time_point since, last; };
+    static constexpr std::chrono::milliseconds SpinDelay { 250 }, SpinMin { 900 };
+
+    void updateSpins() noexcept;
+    bool spinning(const std::string &id) const noexcept;
+    std::map<std::string, Spin> m_spins; // Shown after SpinDelay, until SpinMin at least (no blinks)
+    int m_spinStep { 0 };
+    CZ::CZTimer m_spinTimer;
 };
 
 /// The title over the views ("December 2026") and ‹ Today › at its right.

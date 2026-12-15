@@ -190,6 +190,54 @@ void MiniMonth::pointerButtonEvent(const CZPointerButtonEvent &e)
 CalendarList::CalendarList(CalendarWindow &window, AKNode *parent) noexcept : CalView(window, parent)
 {
     layout().setFlex(1.f);
+    App::OnSyncingChanged().subscribe(this, [this]{ updateSpins(); });
+
+    m_spinTimer.setCallback([this](CZTimer*){
+        m_spinStep++;
+        updateSpins();
+    });
+
+    m_dragScroll.setCallback([this](CZTimer *timer){
+        const float y { pointerPos().y() };
+        const float by { y < 20.f ? -6.f : y > size().height() - 20.f ? 6.f : 0.f };
+
+        if (!m_dragging || by == 0.f)
+            return;
+
+        m_scroll += by; // draw() keeps it in its range
+        redraw();
+        timer->start(30);
+    });
+
+    updateSpins();
+}
+
+bool CalendarList::spinning(const std::string &id) const noexcept
+{
+    const auto it { m_spins.find(id) };
+    return it != m_spins.end() && Clock::now() - it->second.since >= SpinDelay;
+}
+
+void CalendarList::updateSpins() noexcept
+{
+    const auto now { Clock::now() };
+    const bool shown { std::any_of(m_spins.begin(), m_spins.end(), [this](const auto &s){ return spinning(s.first); }) };
+
+    for (const Calendar &c : App::Data().calendars)
+        if (App::Syncing(c.id))
+            m_spins.try_emplace(c.id, Spin { now, now }).first->second.last = now;
+
+    std::erase_if(m_spins, [now](const auto &s){
+        // Done: it wasn't shown yet, or it was for long enough
+        const auto &[id, spin] { s };
+        return !App::Syncing(id) && (spin.last - spin.since < SpinDelay || now - spin.since >= SpinMin);
+    });
+
+    if (!m_spins.empty() && !m_spinTimer.running())
+        m_spinTimer.start(1000 / 12);
+
+    if (shown || std::any_of(m_spins.begin(), m_spins.end(), [this](const auto &s){ return spinning(s.first); }))
+        redraw();
 }
 
 void CalendarList::reload() noexcept
@@ -198,6 +246,9 @@ void CalendarList::reload() noexcept
 
     if (!store.calendar(m_selected) && !store.calendars.empty())
         m_selected = store.calendars.front().id;
+
+    if (!m_pressed.empty() && (!store.calendar(m_pressed) || App::Busy(m_pressed)))
+        endDrag();
 
     redraw();
 }
@@ -208,18 +259,108 @@ void CalendarList::select(const std::string &id) noexcept
     redraw();
 }
 
+float CalendarList::rowTop(size_t index) const noexcept
+{
+    const auto &calendars { App::Data().calendars };
+    float y { Top };
+
+    for (size_t i = 1; i <= index && i < calendars.size(); i++)
+        y += RowHeight + (calendars[i].account != calendars[i - 1].account ? Top : 0.f);
+
+    return index >= calendars.size() && !calendars.empty() ? y + RowHeight : y;
+}
+
 SkRect CalendarList::rowRect(size_t index) const noexcept
 {
-    return SkRect::MakeXYWH(11.f, Top + RowHeight * float(index) + 2.f, size().width() - 22.f, RowHeight - 4.f);
+    return SkRect::MakeXYWH(11.f, rowTop(index) - m_scroll + 2.f, size().width() - 22.f, RowHeight - 4.f);
 }
 
 std::optional<size_t> CalendarList::rowAt(const SkPoint &p) const noexcept
 {
-    if (p.y() < Top)
-        return std::nullopt;
+    for (size_t i = 0; i < App::Data().calendars.size(); i++)
+        if (const float y { rowTop(i) - m_scroll }; p.y() >= y && p.y() < y + RowHeight)
+            return i;
 
-    const size_t index { size_t((p.y() - Top) / RowHeight) };
-    return index < App::Data().calendars.size() ? std::optional(index) : std::nullopt;
+    return std::nullopt;
+}
+
+/// The spokes of a spinner (like AppKit's), the one of @p step the darkest.
+static void DrawSpinner(SkCanvas &c, float cx, float cy, float radius, int step, SkColor color) noexcept
+{
+    static constexpr int Spokes { 8 };
+    SkPaint p;
+    p.setAntiAlias(true);
+    p.setStyle(SkPaint::kStroke_Style);
+    p.setStrokeCap(SkPaint::kRound_Cap);
+    p.setStrokeWidth(radius * 0.26f);
+
+    for (int i = 0; i < Spokes; i++)
+    {
+        const int behind { ((step - i) % Spokes + Spokes) % Spokes };
+        const float angle { float(i) * 2.f * float(M_PI) / Spokes - float(M_PI_2) };
+        const float x { std::cos(angle) }, y { std::sin(angle) };
+        p.setColor(SkColorSetA(color, U8CPU(float(SkColorGetA(color)) * (0.75f - 0.6f * float(behind) / (Spokes - 1)))));
+        c.drawLine(cx + x * radius * 0.5f, cy + y * radius * 0.5f, cx + x * radius * 0.88f, cy + y * radius * 0.88f, p);
+    }
+}
+
+void CalendarList::drawRow(SkCanvas &c, const Calendar &cal, const SkRect &row, bool selected) noexcept
+{
+    const auto &colors { Theme::ColorsOf(colorScheme()) };
+    const SkFont nameFont { Theme::Font(13.f) };
+
+    if (selected)
+        Theme::FillRRect(c, row, 5.f, colors.accent);
+
+    // Its box: filled with its color (checked) or outlined
+    const SkRect box { SkRect::MakeXYWH(row.left() + 9.f, row.centerY() - 7.f, 14.f, 14.f) };
+    SkPaint p;
+    p.setAntiAlias(true);
+
+    if (cal.visible)
+    {
+        Theme::FillRRect(c, box, 3.5f, cal.color);
+
+        if (selected)
+        {
+            p.setStyle(SkPaint::kStroke_Style);
+            p.setStrokeWidth(1.f);
+            p.setColor(0xCCFFFFFF);
+            c.drawRRect(SkRRect::MakeRectXY(box.makeInset(0.5f, 0.5f), 3.f, 3.f), p);
+        }
+
+        SkPathBuilder check;
+        check.moveTo(box.left() + 3.5f, box.centerY() + 0.2f);
+        check.lineTo(box.left() + 6.2f, box.bottom() - 3.5f);
+        check.lineTo(box.right() - 3.2f, box.top() + 3.5f);
+        SkPaint stroke;
+        stroke.setAntiAlias(true);
+        stroke.setStyle(SkPaint::kStroke_Style);
+        stroke.setStrokeWidth(1.8f);
+        stroke.setStrokeCap(SkPaint::kRound_Cap);
+        stroke.setStrokeJoin(SkPaint::kRound_Join);
+        stroke.setColor(SK_ColorWHITE);
+        c.drawPath(check.detach(), stroke);
+    }
+    else
+    {
+        p.setStyle(SkPaint::kStroke_Style);
+        p.setStrokeWidth(1.5f);
+        p.setColor(selected ? SK_ColorWHITE : cal.color);
+        c.drawRRect(SkRRect::MakeRectXY(box.makeInset(0.75f, 0.75f), 3.f, 3.f), p);
+    }
+
+    const float textLeft { row.left() + 32.f };
+    float right { row.right() - 6.f };
+
+    if (spinning(cal.id))
+    {
+        DrawSpinner(c, row.right() - 14.f, row.centerY(), 6.5f, m_spinStep, selected ? SK_ColorWHITE : colors.sidebarLabel);
+        right -= 20.f;
+    }
+
+    Theme::DrawText(c, Theme::Elide(cal.name, nameFont, right - textLeft), textLeft, Theme::CenterBaseline(nameFont, row.top(), row.height()),
+                    nameFont, selected ? SK_ColorWHITE : colors.sidebarLabel);
 }
 
 void CalendarList::draw(SkCanvas &c, const SkSize &size)
@@ -229,72 +370,146 @@ void CalendarList::draw(SkCanvas &c, const SkSize &size)
     c.clear(SK_ColorTRANSPARENT);
 
     const SkFont headerFont { Theme::Font(11.f, Theme::Weight::Semibold) };
-    const SkFont nameFont { Theme::Font(13.f) };
-    Theme::DrawText(c, "On This Computer", 17.f, 22.f, headerFont, colors.sidebarHeader);
+    m_scroll = std::clamp(m_scroll, 0.f, std::max(0.f, rowTop(store.calendars.size()) + 8.f - size.height()));
 
     for (size_t i = 0; i < store.calendars.size(); i++)
     {
         const Calendar &cal { store.calendars[i] };
         const SkRect row { rowRect(i) };
-        const bool selected { cal.id == m_selected };
 
-        if (selected)
-            Theme::FillRRect(c, row, 5.f, colors.accent);
+        // The ones on this computer, then each Internet account's
+        if (i == 0 || cal.account != store.calendars[i - 1].account)
+            Theme::DrawText(c, Theme::Elide(cal.remote() ? App::AccountName(cal.account) : "On This Computer", headerFont, size.width() - 34.f),
+                            17.f, row.top() - 10.f, headerFont, colors.sidebarHeader);
 
-        // Its box: filled with its color (checked) or outlined
-        const SkRect box { SkRect::MakeXYWH(20.f, row.centerY() - 7.f, 14.f, 14.f) };
-        SkPaint p;
-        p.setAntiAlias(true);
-
-        if (cal.visible)
-        {
-            Theme::FillRRect(c, box, 3.5f, cal.color);
-
-            if (selected)
-            {
-                p.setStyle(SkPaint::kStroke_Style);
-                p.setStrokeWidth(1.f);
-                p.setColor(0xCCFFFFFF);
-                c.drawRRect(SkRRect::MakeRectXY(box.makeInset(0.5f, 0.5f), 3.f, 3.f), p);
-            }
-
-            SkPathBuilder check;
-            check.moveTo(box.left() + 3.5f, box.centerY() + 0.2f);
-            check.lineTo(box.left() + 6.2f, box.bottom() - 3.5f);
-            check.lineTo(box.right() - 3.2f, box.top() + 3.5f);
-            SkPaint stroke;
-            stroke.setAntiAlias(true);
-            stroke.setStyle(SkPaint::kStroke_Style);
-            stroke.setStrokeWidth(1.8f);
-            stroke.setStrokeCap(SkPaint::kRound_Cap);
-            stroke.setStrokeJoin(SkPaint::kRound_Join);
-            stroke.setColor(SK_ColorWHITE);
-            c.drawPath(check.detach(), stroke);
-        }
-        else
-        {
-            p.setStyle(SkPaint::kStroke_Style);
-            p.setStrokeWidth(1.5f);
-            p.setColor(selected ? SK_ColorWHITE : cal.color);
-            c.drawRRect(SkRRect::MakeRectXY(box.makeInset(0.75f, 0.75f), 3.f, 3.f), p);
-        }
-
-        Theme::DrawText(c, Theme::Elide(cal.name, nameFont, row.right() - 43.f - 6.f), 43.f, Theme::CenterBaseline(nameFont, row.top(), row.height()),
-                        nameFont, selected ? SK_ColorWHITE : colors.sidebarLabel);
+        drawRow(c, cal, row, cal.id == m_selected);
     }
+
+    const Calendar *dragged { m_dragging ? store.calendar(m_pressed) : nullptr };
+
+    if (!dragged)
+        return;
+
+    const SkPoint p { pointerPos() };
+
+    // Where it'd go: a line between calendars
+    if (const auto drop { dropAt(p) })
+    {
+        const bool after { drop->index > 0 && store.calendars[drop->index - 1].account == drop->account };
+        const float y { after ? rowRect(drop->index - 1).bottom() + 2.f : rowRect(drop->index).top() - 2.f };
+        const float left { 16.f }, right { size.width() - 12.f };
+        SkPaint ring;
+        ring.setAntiAlias(true);
+        ring.setStyle(SkPaint::kStroke_Style);
+        ring.setStrokeWidth(2.f);
+        ring.setColor(colors.accent);
+        c.drawCircle(left, y, 3.f, ring);
+        Theme::Line(c, left + 3.f, y, right, y, colors.accent, 2.f);
+    }
+
+    // It, under the pointer
+    const float height { RowHeight - 4.f };
+    const SkRect row { SkRect::MakeXYWH(11.f + p.x() - m_pressPos.x(), p.y() - height * 0.5f, size.width() - 22.f, height) };
+    c.saveLayerAlphaf(nullptr, 0.7f);
+    drawRow(c, *dragged, row, false);
+    c.restore();
+}
+
+std::optional<CalendarList::Drop> CalendarList::dropAt(const SkPoint &p) const noexcept
+{
+    const auto &calendars { App::Data().calendars };
+    const Calendar *dragged { App::Data().calendar(m_pressed) };
+
+    if (!dragged || p.x() < -20.f || p.x() > size().width() + 20.f)
+        return std::nullopt;
+
+    const float y { p.y() + m_scroll };
+
+    for (size_t first = 0; first < calendars.size(); )
+    {
+        size_t end { first };
+
+        while (end < calendars.size() && calendars[end].account == calendars[first].account)
+            end++;
+
+        // The account under it: from its header to the next one's
+        if (end < calendars.size() && y >= rowTop(end) - Top + 4.f)
+        {
+            first = end;
+            continue;
+        }
+
+        // A read-only one can't be taken from its account
+        if (dragged->readOnly && dragged->account != calendars[first].account)
+            return std::nullopt;
+
+        size_t index { first };
+
+        while (index < end && y > rowTop(index) + RowHeight * 0.5f)
+            index++;
+
+        return Drop { calendars[first].account, index };
+    }
+
+    return std::nullopt;
+}
+
+void CalendarList::endDrag() noexcept
+{
+    m_pressed.clear();
+    m_dragging = false;
+    m_dragScroll.stop();
+    redraw();
+}
+
+void CalendarList::pointerMoveEvent(const CZPointerMoveEvent &e)
+{
+    CalView::pointerMoveEvent(e);
+
+    if (m_pressed.empty())
+        return;
+
+    const SkPoint p { pointerPos() };
+
+    if (!m_dragging && std::hypot(p.x() - m_pressPos.x(), p.y() - m_pressPos.y()) < 5.f)
+        return;
+
+    m_dragging = true;
+
+    if (!m_dragScroll.running())
+        m_dragScroll.start(30);
+
+    redraw();
 }
 
 void CalendarList::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
     CalView::pointerButtonEvent(e);
 
-    if (!e.pressed)
-        return;
-
     const SkPoint p { pointerPos() };
+
+    if (!e.pressed)
+    {
+        if (e.button != BTN_LEFT || m_pressed.empty())
+            return;
+
+        const auto &calendars { App::Data().calendars };
+        const auto drop { m_dragging ? dropAt(p) : std::nullopt };
+        const std::string id { m_pressed };
+        endDrag();
+
+        if (!drop || !onMove)
+            return;
+
+        // The one it goes before, if it's of the same account
+        const bool last { drop->index >= calendars.size() || calendars[drop->index].account != drop->account };
+        onMove(id, drop->account, last ? std::string() : calendars[drop->index].id);
+        return;
+    }
+
     const auto index { rowAt(p) };
 
-    if (!index)
+    if (!index || m_dragging)
         return;
 
     const std::string id { App::Data().calendars[*index].id };
@@ -326,7 +541,23 @@ void CalendarList::pointerButtonEvent(const CZPointerButtonEvent &e)
     select(id);
 
     if (twice && onRename)
+    {
         onRename(id);
+        return;
+    }
+
+    if (!App::Busy(id))
+    {
+        m_pressed = id;
+        m_pressPos = p;
+    }
+}
+
+void CalendarList::pointerScrollEvent(const CZPointerScrollEvent &e)
+{
+    CalView::pointerScrollEvent(e);
+    m_scroll += e.axesDiscrete.y() != 0 ? float(e.axesDiscrete.y()) * RowHeight : e.axes.y();
+    redraw();
 }
 
 /* ------------------------------------------ HeaderBar ------------------------------------------ */

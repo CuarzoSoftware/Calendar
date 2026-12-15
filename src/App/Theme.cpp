@@ -1,13 +1,17 @@
 #include <App/Theme.h>
 #include <CZ/AK/AKApp.h>
+#include <CZ/AK/AKEmoji.h>
 #include <CZ/skia/core/SkFontMgr.h>
 #include <CZ/skia/core/SkFontMetrics.h>
 #include <CZ/skia/core/SkPaint.h>
 #include <CZ/skia/core/SkRRect.h>
 #include <CZ/skia/core/SkTypeface.h>
+#include <CZ/skia/modules/skparagraph/include/ParagraphBuilder.h>
 #include <CZ/skia/src/base/SkUTF.h>
 #include <algorithm>
 #include <map>
+#include <memory>
+#include <vector>
 
 using namespace CZ;
 
@@ -108,62 +112,119 @@ SkFont Font(float size, Weight weight) noexcept
     return font;
 }
 
-// A face with every character of @p text (e.g. emoji, CJK), else @p font
-static SkFont Covering(std::string_view text, const SkFont &font) noexcept
+/* ------------------------------------------- Text ------------------------------------------- */
+
+/// A part of a text: in the font given, or (emoji, other scripts...) in the ones that have it.
+struct Run
 {
-    if (!font.getTypeface())
-        return font;
+    std::string_view text;
+    bool fallback;
+};
 
-    const char *p { text.data() };
-    const char *end { text.data() + text.size() };
+static std::vector<Run> RunsOf(std::string_view text, const SkFont &font) noexcept
+{
+    std::vector<Run> runs;
 
-    while (p < end)
+    for (size_t pos = 0; pos < text.size(); )
     {
-        const SkUnichar c { SkUTF::NextUTF8(&p, end) };
+        SkUnichar c { -1 };
+        const size_t next { AKNextCharacter(text, pos, &c) };
 
-        if (c < 0)
-            break;
+        // Missing, or several code points (emojis, joined when shaped)
+        const bool fallback { c >= 0 && font.getTypeface() && (font.getTypeface()->unicharToGlyph(c) == 0 || next - pos > SkUTF::ToUTF8(c)) };
 
-        if (font.getTypeface()->unicharToGlyph(c) != 0)
-            continue;
+        if (!runs.empty() && runs.back().fallback == fallback)
+            runs.back().text = { runs.back().text.data(), runs.back().text.size() + next - pos };
+        else
+            runs.push_back({ text.substr(pos, next - pos), fallback });
 
-        static std::map<SkUnichar, sk_sp<SkTypeface>> fallbacks;
-        auto &face { fallbacks[c] };
-
-        if (!face && AKApp::Get())
-            face = AKApp::Get()->fontManager()->matchFamilyStyleCharacter(nullptr, font.getTypeface()->fontStyle(), nullptr, 0, c);
-
-        if (!face)
-            return font;
-
-        SkFont fallback { font };
-        fallback.setTypeface(face);
-        return fallback;
+        pos = next;
     }
 
-    return font;
+    return runs;
 }
 
-float TextWidth(std::string_view text, const SkFont &font) noexcept
+/// @p text with the fonts that have its characters (like Kay's texts), shaped: an emoji may be several joined.
+static std::unique_ptr<skia::textlayout::Paragraph> Shape(std::string_view text, const SkFont &font, SkColor color) noexcept
 {
-    return Covering(text, font).measureText(text.data(), text.size(), SkTextEncoding::kUTF8);
-}
+    using namespace skia::textlayout;
+    auto app { AKApp::Get() };
 
-float DrawText(SkCanvas &c, std::string_view text, float x, float y, const SkFont &font, SkColor color, Align align) noexcept
-{
-    const SkFont face { Covering(text, font) };
-    const float w { face.measureText(text.data(), text.size(), SkTextEncoding::kUTF8) };
+    if (!app)
+        return nullptr;
 
-    if (align == Align::Center)
-        x -= w * 0.5f;
-    else if (align == Align::Right)
-        x -= w;
+    SkString family;
+    font.getTypeface()->getFamilyName(&family);
 
     SkPaint paint;
     paint.setAntiAlias(true);
     paint.setColor(color);
-    c.drawSimpleText(text.data(), text.size(), SkTextEncoding::kUTF8, x, y, face, paint);
-    return w;
+
+    TextStyle style;
+    style.setFontFamilies({ family });
+    style.setFontStyle(font.getTypeface()->fontStyle());
+    style.setFontSize(font.getSize());
+    style.setForegroundPaint(paint);
+
+    ParagraphStyle paragraphStyle;
+    paragraphStyle.setTextStyle(style);
+    paragraphStyle.setMaxLines(1);
+
+    auto builder { ParagraphBuilder::make(paragraphStyle, app->fontCollection()) };
+
+    if (!builder)
+        return nullptr;
+
+    AKAddText(*builder, style, text);
+    auto paragraph { builder->Build() };
+    paragraph->layout(100000.f);
+    return paragraph;
+}
+
+float TextWidth(std::string_view text, const SkFont &font) noexcept
+{
+    float width { 0.f };
+
+    for (const Run &run : RunsOf(text, font))
+    {
+        if (run.fallback)
+            if (const auto paragraph { Shape(run.text, font, SK_ColorBLACK) })
+            {
+                width += paragraph->getMaxIntrinsicWidth();
+                continue;
+            }
+
+        width += font.measureText(run.text.data(), run.text.size(), SkTextEncoding::kUTF8);
+    }
+
+    return width;
+}
+
+float DrawText(SkCanvas &c, std::string_view text, float x, float y, const SkFont &font, SkColor color, Align align) noexcept
+{
+    if (align != Align::Left)
+        x -= TextWidth(text, font) * (align == Align::Center ? 0.5f : 1.f);
+
+    const float left { x };
+    SkPaint paint;
+    paint.setAntiAlias(true);
+    paint.setColor(color);
+
+    for (const Run &run : RunsOf(text, font))
+    {
+        if (run.fallback)
+            if (const auto paragraph { Shape(run.text, font, color) })
+            {
+                paragraph->paint(&c, x, y - paragraph->getAlphabeticBaseline());
+                x += paragraph->getMaxIntrinsicWidth();
+                continue;
+            }
+
+        c.drawSimpleText(run.text.data(), run.text.size(), SkTextEncoding::kUTF8, x, y, font, paint);
+        x += font.measureText(run.text.data(), run.text.size(), SkTextEncoding::kUTF8);
+    }
+
+    return x - left;
 }
 
 std::string Elide(std::string_view text, const SkFont &font, float maxWidth) noexcept
@@ -174,19 +235,20 @@ std::string Elide(std::string_view text, const SkFont &font, float maxWidth) noe
     if (TextWidth(text, font) <= maxWidth)
         return std::string(text);
 
-    std::string out { text };
+    // Where it may be cut: between characters (not inside of an emoji)
+    std::vector<size_t> cuts;
 
-    while (!out.empty())
+    for (size_t pos = 0; pos < text.size(); pos = AKNextCharacter(text, pos))
+        cuts.push_back(pos);
+
+    for (auto cut { cuts.rbegin() }; cut != cuts.rend() && *cut > 0; ++cut)
     {
-        while (out.size() > 1 && (static_cast<unsigned char>(out.back()) & 0xC0) == 0x80)
-            out.pop_back();
-
-        out.pop_back();
+        std::string out { text.substr(0, *cut) };
 
         while (!out.empty() && out.back() == ' ')
             out.pop_back();
 
-        if (TextWidth(out + "…", font) <= maxWidth)
+        if (!out.empty() && TextWidth(out + "…", font) <= maxWidth)
             return out + "…";
     }
 

@@ -139,56 +139,102 @@ void ForEachStart(const Event &event, Time from, const std::function<bool(Time, 
     // Jumps close to @p from (a day earlier, for time zone slack), then steps
     const int64_t fromNumber { DayNumber(DayOf(from)) - 1 };
 
-    if (event.repeat == Repeat::Daily || event.repeat == Repeat::Weekly)
+    const int every { std::max(1, event.repeatEvery) };
+
+    // False: stops (the event ended, or @p fn had enough)
+    const auto visit { [&](int64_t number){
+        if (ended(number))
+            return false;
+
+        if (number < firstNumber || excluded(number))
+            return true;
+
+        const auto [start, end] { occurrence(FromDayNumber(number)) };
+        return start < from || fn(start, end);
+    } };
+
+    if (event.repeat == Repeat::Daily)
     {
-        const int64_t step { event.repeat == Repeat::Daily ? 1 : 7 };
-        int64_t k { std::max<int64_t>(0, (fromNumber - firstNumber) / step) };
+        int64_t k { std::max<int64_t>(0, (fromNumber - firstNumber) / every) };
 
         for (int guard = 0; guard < 100000; guard++, k++)
-        {
-            const int64_t number { firstNumber + k * step };
-
-            if (ended(number))
+            if (!visit(firstNumber + k * every))
                 return;
-
-            if (excluded(number))
-                continue;
-
-            const auto [start, end] { occurrence(FromDayNumber(number)) };
-
-            if (start >= from && !fn(start, end))
-                return;
-        }
 
         return;
     }
 
-    // Monthly and yearly: on the same day of the month (months without it are skipped, like Feb 30)
-    const int stepMonths { event.repeat == Repeat::Monthly ? 1 : 12 };
+    if (event.repeat == Repeat::Weekly)
+    {
+        // Weeks start on Mondays here (what the interval counts from, RFC 5545's default)
+        const int64_t week { DayNumber(WeekStart(first, 1)) };
+        const int days { event.repeatDays ? event.repeatDays : 1 << WeekDay(first) };
+        int64_t k { std::max<int64_t>(0, (fromNumber - week) / (7 * every)) };
+
+        for (int guard = 0; guard < 20000; guard++, k++)
+            for (int d = 0; d < 7; d++)
+                if (days & (1 << ((d + 1) % 7)) && !visit(week + k * 7 * every + d))
+                    return;
+
+        return;
+    }
+
+    // Monthly and yearly: on the same day of the month (months without it are skipped, like Feb
+    // 30), or on the same week day of it (e.g. the second Tuesday)
+    const int stepMonths { (event.repeat == Repeat::Monthly ? 1 : 12) * every };
     const Day fromDay { FromDayNumber(fromNumber) };
     int64_t k { std::max<int64_t>(0, ((fromDay.y - first.y) * 12 + (fromDay.m - first.m)) / stepMonths - 1) };
 
     for (int guard = 0; guard < 20000; guard++, k++)
     {
         const int total { first.y * 12 + (first.m - 1) + int(k) * stepMonths };
-        const Day day { total / 12, total % 12 + 1, first.d };
+        Day day { total / 12, total % 12 + 1, first.d };
+        const int last { DaysInMonth(day.y, day.m) };
 
-        if (day.d > DaysInMonth(day.y, day.m))
+        if (event.repeatWeek > 0)
+            day.d = 1 + (WeekDay(first) - WeekDay({ day.y, day.m, 1 }) + 7) % 7 + (event.repeatWeek - 1) * 7;
+        else if (event.repeatWeek < 0)
+            day.d = last - (WeekDay({ day.y, day.m, last }) - WeekDay(first) + 7) % 7;
+
+        if (day.d > last)
+        {
+            if (ended(DayNumber({ day.y, day.m, last })))
+                return;
+
             continue;
+        }
 
-        const int64_t number { DayNumber(day) };
-
-        if (ended(number))
-            return;
-
-        if (excluded(number))
-            continue;
-
-        const auto [start, end] { occurrence(day) };
-
-        if (start >= from && !fn(start, end))
+        if (!visit(DayNumber(day)))
             return;
     }
+}
+
+void RepeatFromStart(Event &event, Time oldStart) noexcept
+{
+    const Day from { DayOf(oldStart) }, to { DayOf(event.start) };
+
+    if (from == to)
+        return;
+
+    if (event.repeatDays)
+        event.repeatDays = uint8_t((event.repeatDays & ~(1 << WeekDay(from))) | (1 << WeekDay(to)));
+
+    if (event.repeatWeek)
+        event.repeatWeek = event.repeatWeek < 0 && to.d + 7 > DaysInMonth(to.y, to.m) ? -1 : WeekOfMonth(to);
+}
+
+std::vector<int64_t> MoveExceptions(const Event &event, const std::vector<int64_t> &days, int64_t from, int64_t to) noexcept
+{
+    std::vector<int64_t> out;
+
+    for (int64_t day : days)
+    {
+        // Every day: they're the same days. On several week days: only the one moved changes
+        const bool moves { event.repeat != Repeat::Daily && (event.repeatDays == 0 || WeekDay(FromDayNumber(day)) == WeekDay(FromDayNumber(from))) };
+        out.push_back(moves ? day + to - from : day);
+    }
+
+    return out;
 }
 
 Time AlertTime(const Event &event, Time start) noexcept
@@ -256,7 +302,7 @@ Store Store::Defaults() noexcept
     return store;
 }
 
-static std::string Escape(const std::string &value) noexcept
+std::string Escape(const std::string &value) noexcept
 {
     std::string out;
 
@@ -273,7 +319,7 @@ static std::string Escape(const std::string &value) noexcept
     return out;
 }
 
-static std::string Unescape(const std::string &value) noexcept
+std::string Unescape(const std::string &value) noexcept
 {
     std::string out;
 
@@ -299,7 +345,8 @@ bool Store::load(const fs::path &path) noexcept
         return false;
 
     Store loaded;
-    enum { None, InCalendar, InEvent } section { None };
+    enum { None, InCalendar, InEvent, InShown, InOrder } section { None };
+    std::string shownId;
     std::string line;
 
     while (std::getline(in, line))
@@ -321,6 +368,19 @@ bool Store::load(const fs::path &path) noexcept
             continue;
         }
 
+        if (line == "[remote]")
+        {
+            shownId.clear();
+            section = InShown;
+            continue;
+        }
+
+        if (line == "[order]")
+        {
+            section = InOrder;
+            continue;
+        }
+
         const size_t eq { line.find('=') };
 
         if (eq == std::string::npos)
@@ -339,6 +399,22 @@ bool Store::load(const fs::path &path) noexcept
             else if (key == "color")   c.color = 0xFF000000 | uint32_t(strtoul(value.c_str(), nullptr, 16));
             else if (key == "visible") c.visible = value != "0";
         }
+        else if (section == InOrder)
+        {
+            if (key == "id")
+                loaded.order.push_back(value);
+        }
+        else if (section == InShown)
+        {
+            if (key == "id")
+                loaded.shown[shownId = value];
+            else if (shownId.empty())
+                continue;
+            else if (key == "visible")
+                loaded.shown[shownId].visible = value != "0";
+            else if (key == "color")
+                loaded.shown[shownId].color = 0xFF000000 | uint32_t(strtoul(value.c_str(), nullptr, 16));
+        }
         else if (section == InEvent)
         {
             Event &e { loaded.events.back() };
@@ -353,6 +429,9 @@ bool Store::load(const fs::path &path) noexcept
             else if (key == "allday")     e.allDay = value == "1";
             else if (key == "repeat")     e.repeat = RepeatFromKey(value);
             else if (key == "until")      e.repeatUntil = number();
+            else if (key == "every")      e.repeatEvery = std::max(1, int(number()));
+            else if (key == "days")       e.repeatDays = uint8_t(number() & 0x7F);
+            else if (key == "week")       e.repeatWeek = int(number());
             else if (key == "alert")      e.alert = int(number());
             else if (key == "except")
             {
@@ -376,15 +455,16 @@ bool Store::load(const fs::path &path) noexcept
 
 bool Store::save(const fs::path &path) const noexcept
 {
-    std::error_code ec;
-    fs::create_directories(path.parent_path(), ec);
-
     std::ostringstream out;
     out << "# Cuarzo Calendar (cz-calendar): calendars and events. Times in seconds since the epoch\n";
 
+    char color[8];
+
     for (const Calendar &c : calendars)
     {
-        char color[8];
+        if (c.remote())
+            continue;
+
         snprintf(color, sizeof(color), "%06X", c.color & 0xFFFFFF);
         out << "\n[calendar]\n"
             << "id=" << Escape(c.id) << '\n'
@@ -393,8 +473,32 @@ bool Store::save(const fs::path &path) const noexcept
             << "visible=" << (c.visible ? 1 : 0) << '\n';
     }
 
+    for (const auto &[id, s] : shown)
+    {
+        out << "\n[remote]\n"
+            << "id=" << Escape(id) << '\n'
+            << "visible=" << (s.visible ? 1 : 0) << '\n';
+
+        if (s.color)
+        {
+            snprintf(color, sizeof(color), "%06X", *s.color & 0xFFFFFF);
+            out << "color=" << color << '\n';
+        }
+    }
+
+    if (!order.empty())
+    {
+        out << "\n[order]\n";
+
+        for (const std::string &id : order)
+            out << "id=" << Escape(id) << '\n';
+    }
+
     for (const Event &e : events)
     {
+        if (const Calendar *c { calendar(e.calendar) }; c && c->remote())
+            continue;
+
         out << "\n[event]\n"
             << "id=" << Escape(e.id) << '\n'
             << "calendar=" << Escape(e.calendar) << '\n'
@@ -407,6 +511,9 @@ bool Store::save(const fs::path &path) const noexcept
         if (!e.notes.empty())    out << "notes=" << Escape(e.notes) << '\n';
         if (e.repeat != Repeat::None) out << "repeat=" << RepeatKey(e.repeat) << '\n';
         if (e.repeatUntil != 0)  out << "until=" << e.repeatUntil << '\n';
+        if (e.repeatEvery > 1)   out << "every=" << e.repeatEvery << '\n';
+        if (e.repeatDays)        out << "days=" << int(e.repeatDays) << '\n';
+        if (e.repeatWeek)        out << "week=" << e.repeatWeek << '\n';
         if (e.alert)             out << "alert=" << *e.alert << '\n';
 
         if (!e.exceptions.empty())
@@ -420,9 +527,15 @@ bool Store::save(const fs::path &path) const noexcept
         }
     }
 
-    // Written aside, then renamed over it: readers see the old file or the new one, whole
+    return WriteFile(path, out.str());
+}
+
+bool WriteFile(const fs::path &path, const std::string &data) noexcept
+{
+    std::error_code ec;
+    fs::create_directories(path.parent_path(), ec);
+
     const fs::path temp { path.parent_path() / ("." + path.filename().string() + "." + std::to_string(getpid()) + ".tmp") };
-    const std::string data { out.str() };
     const int fd { open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600) };
 
     if (fd < 0)
@@ -485,6 +598,48 @@ const Event *Store::event(const std::string &id) const noexcept
     return const_cast<Store*>(this)->event(id);
 }
 
+void Store::keepOrder() noexcept
+{
+    std::vector<std::string> now;
+
+    for (const Calendar &c : calendars)
+        if (c.remote())
+            now.push_back(c.id);
+
+    for (std::string &id : order)
+        if (std::find(now.begin(), now.end(), id) == now.end())
+            now.push_back(std::move(id));
+
+    order = std::move(now);
+}
+
+void Store::placeCalendar(const std::string &id, const std::string &before) noexcept
+{
+    const auto from { std::find_if(calendars.begin(), calendars.end(), [&id](const Calendar &c){ return c.id == id; }) };
+
+    if (from == calendars.end() || id == before)
+        return;
+
+    const Calendar moved { std::move(*from) };
+    auto to { calendars.erase(from) };
+    const auto inAccount { [&moved](const Calendar &c){ return c.account == moved.account; } };
+
+    to = std::find_if(calendars.begin(), calendars.end(), [&](const Calendar &c){ return inAccount(c) && c.id == before; });
+
+    if (to == calendars.end())
+        to = std::find_if(calendars.rbegin(), calendars.rend(), inAccount).base();
+
+    // None of its account: after the others (the ones on this computer, before)
+    if (to == calendars.begin() && moved.remote() && before.empty())
+        to = calendars.end();
+
+    const bool remote { moved.remote() };
+    calendars.insert(to, moved);
+
+    if (remote)
+        keepOrder();
+}
+
 uint32_t Store::colorOf(const Event &event) const noexcept
 {
     const Calendar *c { calendar(event.calendar) };
@@ -526,6 +681,38 @@ std::vector<Occurrence> Store::occurrences(Time from, Time to, bool visibleOnly)
     });
 
     return out;
+}
+
+std::string Store::newEventId(const std::string &calendarId) const noexcept
+{
+    const Calendar *c { calendar(calendarId) };
+    return c && c->remote() ? c->url + NewId() + ".ics" : NewId();
+}
+
+bool Store::editable(const Event &event) const noexcept
+{
+    const Calendar *c { calendar(event.calendar) };
+    return !c || !c->readOnly;
+}
+
+void Store::detachOccurrences(const std::string &seriesId, int64_t fromDay, const std::string &calendar) noexcept
+{
+    const auto detached { [&](const Event &e){ return e.occurrenceOf >= fromDay && e.occurrenceOf != 0 && e.id != seriesId && HrefOf(e.id) == seriesId; } };
+
+    if (calendar.empty())
+    {
+        std::erase_if(events, detached);
+        return;
+    }
+
+    for (Event &e : events)
+        if (detached(e))
+        {
+            e.madeFrom = e.id;
+            e.calendar = calendar;
+            e.id = newEventId(calendar);
+            e.occurrenceOf = 0;
+        }
 }
 
 std::string Store::NewId() noexcept

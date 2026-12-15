@@ -52,6 +52,8 @@ int main(int argc, char **argv)
 
     CalendarWindow &window { App::Window() };
     window.setMapped(true);
+    App::AskForAccounts();
+    App::CheckProblems();
 
     if (!event.empty())
         window.present(event, date);
@@ -82,5 +84,7 @@ int main(int argc, char **argv)
     if (!commands.empty())
         commandTimer.start(1500);
 
-    return app->run();
+    const int code { app->run() };
+    App::Unload();
+    return code;
 }

@@ -99,6 +99,8 @@ private:
     Selection m_occurrence;
     Event m_original;   // As it was, with the occurrence's times
     bool m_committed { false }, m_expanded { false };
+    bool m_readOnly { false };  // Of a calendar whose events can't be changed
+    int64_t m_span { 0 };       // Days a timed event ends after it starts (made elsewhere: here they end the same day)
     std::vector<std::unique_ptr<CZ::AKNode>> m_nodes;
     std::vector<std::string> m_calendarIds;
 

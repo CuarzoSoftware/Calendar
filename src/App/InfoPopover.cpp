@@ -71,6 +71,8 @@ InfoPopover::InfoPopover(CalendarWindow &window, const Occurrence &o, bool editT
     // The event as it is on this date
     m_original.start = o.start;
     m_original.end = o.end;
+    m_readOnly = !App::Data().editable(m_original);
+    m_span = m_original.allDay ? 0 : DayNumber(DayOf(m_original.end)) - DayNumber(DayOf(m_original.start));
 
     // The rows in a scroll view, which is as tall as they are (see onUpdate()) but may shrink: the
     // compositor makes the popover shorter if it'd go past the screen (ResizeY, see open())
@@ -182,9 +184,11 @@ InfoPopover::InfoPopover(CalendarWindow &window, const Occurrence &o, bool editT
             endDate.setText(FormatNumericDate(AddDays(*day, m_original.days() - 1)));
         else
         {
-            // The same day (11:59 PM at the latest)
-            endDate.setText(FormatNumericDate(*day));
-            endTime.setText(FormatTime(std::min(start + length, LocalTime(*day, 24 * 60 - 1))));
+            // The same day (11:59 PM at the latest), unless it already ended on another
+            const Time end { m_span > 0 ? start + length : std::min(start + length, LocalTime(*day, 24 * 60 - 1)) };
+            m_span = DayNumber(DayOf(end)) - DayNumber(*day);
+            endDate.setText(FormatNumericDate(DayOf(end)));
+            endTime.setText(FormatTime(end));
         }
 
         updateSummary();
@@ -201,6 +205,27 @@ InfoPopover::InfoPopover(CalendarWindow &window, const Occurrence &o, bool editT
 
     fill();
     setExpanded(editTitle);
+
+    // Shown only
+    if (m_readOnly)
+    {
+        for (PlainField *field : { &title, &location, &notes })
+        {
+            field->setInputRegion(&empty);
+            field->editor.setInputRegion(&empty);
+        }
+
+        for (AKTextInput *input : { &startDate, &startTime, &endDate, &endTime, &endRepeatDate })
+        {
+            input->setInputRegion(&empty);
+            input->editor.setInputRegion(&empty);
+        }
+
+        for (AKPopUpButton *button : std::initializer_list<AKPopUpButton*>{ &calendar, &repeat, &endRepeat, &alert })
+            button->setEnabled(false);
+
+        allDay.setEnabled(false);
+    }
 
     if (editTitle)
         w.later([this]{
@@ -247,6 +272,10 @@ void InfoPopover::fill() noexcept
 
     for (const Calendar &c : store.calendars)
     {
+        // The ones it can go to
+        if (c.id != e.calendar && (c.readOnly || m_readOnly))
+            continue;
+
         if (c.id == e.calendar)
             selected = names.size();
 
@@ -320,7 +349,7 @@ void InfoPopover::updateEndDate() noexcept
 
     if (timed)
         if (const auto day { ParseDate(startDate.text()) })
-            endDate.setText(FormatNumericDate(*day));
+            endDate.setText(FormatNumericDate(AddDays(*day, m_span)));
 }
 
 void InfoPopover::updateSummary() noexcept
@@ -431,6 +460,9 @@ void InfoPopover::commit() noexcept
 
     m_committed = true;
 
+    if (m_readOnly)
+        return;
+
     if (!App::Data().event(m_occurrence.event))
         return; // Deleted meanwhile
 
@@ -462,13 +494,23 @@ void InfoPopover::commit() noexcept
     }
     else if (!e.allDay && startDay && startMinute)
     {
-        // Timed events start and end on the same day
+        // Timed events start and end on the same day, unless it already ended on another one (or
+        // at its end: 12 AM)
+        const bool toMidnight { m_span == 1 && MinuteOf(m_original.end) == 0 };
+        const int64_t span { toMidnight && endMinute && *endMinute != 0 ? 0 : m_span };
         const Time dayEnd { LocalTime(AddDays(*startDay, 1)) };
         e.start = LocalTime(*startDay, *startMinute);
-        e.end = endMinute ? LocalTime(*startDay, *endMinute) : e.start + 3600;
+        e.end = endMinute ? LocalTime(AddDays(*startDay, span), *endMinute) : e.start + 3600;
 
-        if (e.end <= e.start)
+        if (e.end < e.start || (e.end == e.start && m_original.end != m_original.start))
             e.end = std::min(e.start + 3600, dayEnd);
+
+        // The fields have no seconds
+        if (!m_original.allDay && e.start / 60 == m_original.start / 60)
+            e.start = m_original.start;
+
+        if (!m_original.allDay && e.end / 60 == m_original.end / 60)
+            e.end = m_original.end;
     }
     else if (!e.allDay && m_original.allDay)
     {
@@ -479,6 +521,14 @@ void InfoPopover::commit() noexcept
 
     e.repeat = repeat.selectedIndex() < 5 ? Repeat(repeat.selectedIndex()) : Repeat::None;
     e.repeatUntil = 0;
+
+    // Another choice: how it repeated in detail (e.g. every two weeks) goes
+    if (e.repeat != m_original.repeat)
+    {
+        e.repeatEvery = 1;
+        e.repeatDays = 0;
+        e.repeatWeek = 0;
+    }
 
     if (e.repeat != Repeat::None && endRepeat.selectedIndex() == 1)
         if (const auto until { ParseDate(endRepeatDate.text()) })

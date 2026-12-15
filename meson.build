@@ -30,13 +30,14 @@ model_dep = declare_dependency(
 
 # -------------- TASK --------------
 
-# The alerts, shown even while the app isn't running: loaded by cz-taskd from its tasks directory
+# The alerts and the Internet accounts' calendars, even while the app isn't running: loaded by cz-taskd from its tasks directory
 tasks_dir = cz_taskd_dep.get_variable(pkgconfig : 'tasksdir', internal : 'tasksdir')
 cpp = meson.get_compiler('cpp')
 
 shared_module(
     'cz-calendar-alerts',
-    sources : ['src/Task/AlertsTask.cpp'],
+    sources : ['src/Task/AlertsTask.cpp', 'src/Task/Syncer.cpp'],
+    include_directories : ['./src'],
     cpp_args : cpp.get_supported_arguments('-fno-gnu-unique'), # So cz-taskd can unload it (and load it again updated)
     dependencies : [model_dep, cz_core_dep, cz_taskd_dep, cz_services_dep],
     name_prefix : '',
@@ -65,6 +66,7 @@ if get_option('app')
             cz_kay_dep,
             cz_marco_dep,
             cz_heaven_dep,
+            cz_services_dep,
             systemd_dep,
         ],
         install : true)
