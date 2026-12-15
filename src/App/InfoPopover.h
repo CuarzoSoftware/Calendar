@@ -8,6 +8,7 @@
 #include <CZ/AK/Nodes/AKContainer.h>
 #include <CZ/AK/Nodes/AKCoreTextEditor.h>
 #include <CZ/AK/Nodes/AKRoundSolidColor.h>
+#include <CZ/AK/Nodes/AKScroll.h>
 #include <CZ/AK/Nodes/AKSolidColor.h>
 #include <CZ/AK/Nodes/AKText.h>
 #include <CZ/AK/Nodes/AKTextInput.h>
@@ -51,6 +52,15 @@ protected:
  * Edits are applied when it closes (one undo step). For a repeating event, the window asks
  * whether they're for that date only or every one (CalendarWindow::changeOccurrence()).
  */
+/// A scroll view that leaves the keys alone (AKScroll scrolls with the arrows, which the fields use)
+class FieldsScroll final : public CZ::AKScroll
+{
+public:
+    using AKScroll::AKScroll;
+protected:
+    bool eventFilter(const CZ::CZEvent &event, CZ::CZObject &target) noexcept override;
+};
+
 class InfoPopover final : public CZ::MPopover
 {
 public:
@@ -74,6 +84,7 @@ private:
     void updateEndDate() noexcept;
     void updateAlertChoices() noexcept;
     void setExpanded(bool expanded) noexcept;
+    void onUpdate() noexcept override;
     CZ::AKContainer &fieldRow(const std::string &label) noexcept;
     template <class T, class... Args>
     T &make(Args&&... args) noexcept
@@ -91,17 +102,21 @@ private:
     std::vector<std::unique_ptr<CZ::AKNode>> m_nodes;
     std::vector<std::string> m_calendarIds;
 
-    CZ::AKContainer titleRow { YGFlexDirectionRow, false, &content };
+    // Everything scrolls if the compositor makes it shorter than its content (taller than the screen)
+    FieldsScroll scroll { &content };
+    CZ::AKContainer body { YGFlexDirectionColumn, false, &scroll };
+
+    CZ::AKContainer titleRow { YGFlexDirectionRow, false, &body };
     PlainField title { "New Event", 20.f, &titleRow };
     CZ::MPopUpButton calendar { {}, &titleRow };
-    PlainField location { "Add Location", 13.f, &content };
-    CZ::AKSolidColor line1 { CZ::AKTheme::Separator, &content };
+    PlainField location { "Add Location", 13.f, &body };
+    CZ::AKSolidColor line1 { CZ::AKTheme::Separator, &body };
 
-    ClickableRow summary { YGFlexDirectionColumn, false, &content };
+    ClickableRow summary { YGFlexDirectionColumn, false, &body };
     CZ::AKText summaryDate { "", &summary };
     CZ::AKText summaryMore { "", &summary };
 
-    CZ::AKRoundSolidColor fields { 0x1A808080, CZ::CZBorderRadius::Make(6), &content };
+    CZ::AKRoundSolidColor fields { 0x1A808080, CZ::CZBorderRadius::Make(6), &body };
     CZ::AKCheckBox allDay { "", false };
     CZ::AKTextInput startDate { "dd-mm-yyyy" }, startTime { "9:00 AM" }, endDate { "dd-mm-yyyy" }, endTime { "10:00 AM" };
     CZ::MPopUpButton repeat { { "None", "Every Day", "Every Week", "Every Month", "Every Year" } };
@@ -111,8 +126,8 @@ private:
     CZ::AKContainer *startTimeRow { nullptr }, *endRepeatRow { nullptr };
     std::vector<int> m_alertMinutes; // Of alert's items (after "None")
 
-    CZ::AKSolidColor line2 { CZ::AKTheme::Separator, &content };
-    PlainField notes { "Add Notes", 13.f, &content };
+    CZ::AKSolidColor line2 { CZ::AKTheme::Separator, &body };
+    PlainField notes { "Add Notes", 13.f, &body };
 };
 
 }
