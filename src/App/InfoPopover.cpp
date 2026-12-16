@@ -31,8 +31,7 @@ PlainField::PlainField(const std::string &placeholderText, float fontSize, AKNod
     placeholder.layout().setPositionType(YGPositionTypeAbsolute);
     placeholder.layout().setPosition(YGEdgeLeft, 0.f);
     placeholder.layout().setPosition(YGEdgeTop, 0.f);
-    const SkRegion empty;
-    placeholder.setInputRegion(&empty);
+    placeholder.setPassive();
 
     editor.onTextChanged.subscribe(this, [this]{ placeholder.setVisible(editor.text().empty()); });
 }
@@ -80,6 +79,7 @@ InfoPopover::InfoPopover(CalendarWindow &window, const Occurrence &o, bool editT
     content.layout().setPadding(YGEdgeAll, 0.f);
     content.layout().setFlexShrink(1.f);
     content.layout().setMinHeight(0.f);
+    scroll.setKeyboardScrolling(false); // The arrow keys move the fields' caret
     scroll.layout().setFlexGrow(0.f);
     scroll.layout().setFlexShrink(1.f);
     scroll.layout().setMinHeight(0.f);
@@ -108,9 +108,8 @@ InfoPopover::InfoPopover(CalendarWindow &window, const Occurrence &o, bool editT
     summaryDate.setTextColor(AKTheme::Label);
     summaryMore.setFontSize(13.f);
     summaryMore.setTextColor(AKTheme::Label);
-    const SkRegion empty;
-    summaryDate.setInputRegion(&empty);
-    summaryMore.setInputRegion(&empty);
+    summaryDate.setPassive();
+    summaryMore.setPassive();
     summary.onClick = [this]{ setExpanded(true); };
 
     fields.layout().setFlexDirection(YGFlexDirectionColumn);
@@ -211,14 +210,14 @@ InfoPopover::InfoPopover(CalendarWindow &window, const Occurrence &o, bool editT
     {
         for (PlainField *field : { &title, &location, &notes })
         {
-            field->setInputRegion(&empty);
-            field->editor.setInputRegion(&empty);
+            field->setPassive();
+            field->editor.setPassive();
         }
 
         for (AKTextInput *input : { &startDate, &startTime, &endDate, &endTime, &endRepeatDate })
         {
-            input->setInputRegion(&empty);
-            input->editor.setInputRegion(&empty);
+            input->setPassive();
+            input->editor.setPassive();
         }
 
         for (AKPopUpButton *button : std::initializer_list<AKPopUpButton*>{ &calendar, &repeat, &endRepeat, &alert })
@@ -400,14 +399,6 @@ void InfoPopover::setExpanded(bool expanded) noexcept
     // is placed again (sliding up if it doesn't fit below)
     layout().setWidthAuto();
     layout().setHeightAuto();
-}
-
-bool FieldsScroll::eventFilter(const CZEvent &event, CZObject &target) noexcept
-{
-    if (event.type() == CZEvent::Type::KeyboardKey)
-        return AKContainer::eventFilter(event, target);
-
-    return AKScroll::eventFilter(event, target);
 }
 
 void InfoPopover::onUpdate() noexcept

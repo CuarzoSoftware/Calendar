@@ -52,15 +52,6 @@ protected:
  * Edits are applied when it closes (one undo step). For a repeating event, the window asks
  * whether they're for that date only or every one (CalendarWindow::changeOccurrence()).
  */
-/// A scroll view that leaves the keys alone (AKScroll scrolls with the arrows, which the fields use)
-class FieldsScroll final : public CZ::AKScroll
-{
-public:
-    using AKScroll::AKScroll;
-protected:
-    bool eventFilter(const CZ::CZEvent &event, CZ::CZObject &target) noexcept override;
-};
-
 class InfoPopover final : public CZ::MPopover
 {
 public:
@@ -105,7 +96,7 @@ private:
     std::vector<std::string> m_calendarIds;
 
     // Everything scrolls if the compositor makes it shorter than its content (taller than the screen)
-    FieldsScroll scroll { &content };
+    CZ::AKScroll scroll { &content };
     CZ::AKContainer body { YGFlexDirectionColumn, false, &scroll };
 
     CZ::AKContainer titleRow { YGFlexDirectionRow, false, &body };
