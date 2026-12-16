@@ -9,12 +9,6 @@
 #include <CZ/Marco/Nodes/MMenuAction.h>
 #include <CZ/AK/AKTheme.h>
 #include <CZ/AK/Nodes/AKCoreTextEditor.h>
-#include <CZ/Heaven/Client/HNClient.h>
-#include <CZ/Heaven/Client/HNTopbar.h>
-#include <CZ/Heaven/Client/HNMenu.h>
-#include <CZ/Heaven/Client/HNAction.h>
-#include <CZ/Heaven/Client/HNToggle.h>
-#include <CZ/Heaven/Client/HNDivider.h>
 #include <CZ/Core/Utils/CZProcess.h>
 #include <CZ/Core/Events/CZKeyboardKeyEvent.h>
 #include <CZ/Core/Events/CZPointerButtonEvent.h>
@@ -27,43 +21,12 @@
 #include <algorithm>
 
 using namespace CZ;
-using namespace CZ::HNClientAPI;
 
 namespace CL
 {
 
 static constexpr float ModesWidth { 256.f }; // Day | Week | Month | Year
 static constexpr float ToolbarHeight { 38.f };
-
-// What a shortcut's last part is ("N", "1", "←"...)
-static uint32_t KeyOf(const std::string &key) noexcept
-{
-    static const uint32_t letters[] { KEY_A, KEY_B, KEY_C, KEY_D, KEY_E, KEY_F, KEY_G, KEY_H, KEY_I, KEY_J, KEY_K, KEY_L, KEY_M,
-                                      KEY_N, KEY_O, KEY_P, KEY_Q, KEY_R, KEY_S, KEY_T, KEY_U, KEY_V, KEY_W, KEY_X, KEY_Y, KEY_Z };
-
-    if (key.size() == 1)
-    {
-        const char c { key[0] };
-
-        if (c >= 'A' && c <= 'Z')
-            return letters[c - 'A'];
-
-        if (c >= '1' && c <= '9')
-            return KEY_1 + uint32_t(c - '1');
-
-        if (c == '0')
-            return KEY_0;
-    }
-
-    static const std::pair<const char*, uint32_t> named[] {
-        { "⌫", KEY_BACKSPACE }, { "←", KEY_LEFT }, { "→", KEY_RIGHT }, { "↑", KEY_UP }, { "↓", KEY_DOWN }, { "Esc", KEY_ESC } };
-
-    for (const auto &[name, code] : named)
-        if (key == name)
-            return code;
-
-    return 0;
-}
 
 /* ------------------------------------------ Window ------------------------------------------ */
 
@@ -79,14 +42,6 @@ CalendarWindow::CalendarWindow() noexcept
 
     m_today = Today();
     m_date = m_today;
-
-    m_laterTimer.setCallback([this](CZTimer*){
-        auto fns { std::move(m_later) };
-        m_later.clear();
-
-        for (auto &fn : fns)
-            fn();
-    });
 
     // Today and the current time line follow the clock
     m_clock.setCallback([this](CZTimer *timer){
@@ -150,24 +105,10 @@ CalendarWindow::CalendarWindow() noexcept
         problem("“" + account + "” couldn’t be updated.", text);
     });
 
-    // The menu bar's: shown while it's the active window
-    onStatesChanged.subscribe(this, [this](const auto &){
-        if (states().has(CZWinActivated) && m_topbar)
-            if (auto heaven { App::Heaven() })
-            {
-                updateMenuBar();
-                heaven->setActiveTopbar(m_topbar.get());
-                heaven->commit();
-            }
-    });
-
-    onMappedChanged.subscribe(this, [this]{
-        if (mapped() && !scene().keyboardFocus())
-            setKeyboardFocus(true);
-    });
+    setKeepsKeyboardFocus(true);
+    MDialog::SetDefaultIcon("calendar_month", AKTheme::SystemRed);
 
     addCommands();
-    buildMenuBar();
     updateViews();
     reloadViews();
     setKeyboardFocus(true);
@@ -179,7 +120,7 @@ CalendarWindow::~CalendarWindow() noexcept
         m_popover->commit();
 
     m_popover.reset();
-    m_dialog.reset();
+    showDialog(nullptr);
 }
 
 void CalendarWindow::buildSidebar() noexcept
@@ -777,16 +718,14 @@ void CalendarWindow::problem(const std::string &title, const std::string &messag
 {
     later([this, title, message]{
         auto d { std::make_unique<MDialog>(title, message) };
-        d->setIcon("calendar_month", AKTheme::SystemRed);
         d->addButton("OK", MDialog::Role::Default);
-        dialog(std::move(d));
+        showDialog(std::move(d));
     });
 }
 
 void CalendarWindow::newCalendarIn(const std::vector<std::pair<std::string, std::string>> &accounts) noexcept
 {
     auto dialog { std::make_unique<MDialog>("New Calendar", "In an Internet account, it’s made in its server and shown on all your devices.") };
-    dialog->setIcon("calendar_month", AKTheme::SystemRed);
     MDialog *d { dialog.get() };
 
     auto &name { d->own(std::make_unique<AKTextInput>("Name", &d->content)) };
@@ -844,9 +783,9 @@ void CalendarWindow::newCalendarIn(const std::vector<std::pair<std::string, std:
     }) };
     create.setEnabled(false);
     name.onTextChanged.subscribe(d, [&create](const std::string &text){ create.setEnabled(!text.empty()); });
-    name.onSubmit.subscribe(d, [this, d](const std::string &){ later([this, d]{ if (m_dialog.get() == d && d->mapped()) d->accept(); }); });
+    name.onSubmit.subscribe(d, [this, d](const std::string &){ later([this, d]{ if (this->dialog() == d && d->mapped()) d->accept(); }); });
 
-    this->dialog(std::move(dialog));
+    showDialog(std::move(dialog));
     name.focus();
 }
 
@@ -1084,256 +1023,76 @@ void CalendarWindow::showCalendarMenuNow(const std::string &id, SkPoint p, const
         });
 
     // At the pointer
-    SkIRect r { SkIRect::MakeXYWH(int(p.x()), int(p.y()), 1, 1) };
-    r.offset(calendars.worldRect().x() - worldRect().x(), calendars.worldRect().y() - worldRect().y());
-    m_menu.setMapped(false);
-    m_menu.setParent(this);
-    m_menu.layout().setWidthAuto();
-    m_menu.layout().setHeightAuto();
-    m_menu.setAnchorRect(r);
-    m_menu.setAnchor(MPopup::Anchor::BottomRight);
-    m_menu.setGravity(MPopup::Gravity::BottomRight);
-    m_menu.setConstraintAdjustment(MPopup::SlideX | MPopup::SlideY | MPopup::FlipX | MPopup::FlipY | MPopup::ResizeY);
-    m_menu.setOffset(0, 0);
-    m_menu.setGrab(&e);
-    m_menu.setMapped(true);
+    m_menu.popupAt(*this, p + SkPoint::Make(calendars.worldRect().x(), calendars.worldRect().y()), &e);
 }
 
 /* ------------------------------------------ Dialogs ------------------------------------------ */
 
-void CalendarWindow::ask(const std::string &title, const std::string &message, const std::vector<std::string> &buttons,
-                         std::function<void(size_t)> then) noexcept
-{
-    auto d { std::make_unique<MDialog>(title, message) };
-    d->setIcon("calendar_month", AKTheme::SystemRed);
-
-    for (size_t i = 0; i < buttons.size(); i++)
-    {
-        const MDialog::Role role { i == 0 ? MDialog::Role::Cancel : i + 1 == buttons.size() ? MDialog::Role::Default : MDialog::Role::Normal };
-        d->addButton(buttons[i], role, [this, then, i]{
-            later([then, i]{ then(i); });
-            return true;
-        });
-    }
-
-    dialog(std::move(d));
-}
-
-void CalendarWindow::dialog(std::unique_ptr<MDialog> d) noexcept
-{
-    if (m_dialog)
-        m_dialog->setMapped(false);
-
-    m_dialog = std::move(d);
-    m_dialog->open(*this);
-}
-
-void CalendarWindow::later(std::function<void()> fn) noexcept
-{
-    m_later.emplace_back(std::move(fn));
-
-    if (!m_laterTimer.running())
-        m_laterTimer.start(0);
-}
-
 /* ------------------------------------------ Commands ------------------------------------------ */
-
-void CalendarWindow::add(const std::string &id, const std::string &title, const std::string &shortcut, std::function<void()> run,
-                         std::function<bool()> enabled, std::function<bool()> checked) noexcept
-{
-    Command c;
-    c.title = title;
-    c.shortcut = shortcut;
-    c.run = std::move(run);
-    c.enabled = std::move(enabled);
-    c.checked = std::move(checked);
-
-    // "⌃⇧Z": modifiers, then the key
-    std::string rest { shortcut };
-    const auto strip { [&rest](const std::string &prefix){
-        if (rest.starts_with(prefix) && rest.size() > prefix.size())
-        {
-            rest.erase(0, prefix.size());
-            return true;
-        }
-        return false;
-    } };
-
-    for (bool any { true }; any; )
-    {
-        any = false;
-        if (strip("⌃")) { c.ctrl = true; any = true; }
-        if (strip("⇧")) { c.shift = true; any = true; }
-        if (strip("⌥")) { c.alt = true; any = true; }
-    }
-
-    c.key = shortcut.empty() ? 0 : KeyOf(rest);
-    m_commands[id] = std::move(c);
-    m_commandOrder.push_back(id);
-}
 
 void CalendarWindow::addCommands() noexcept
 {
     const auto hasSelection { [this]{ return bool(resolve(m_selection)); } };
     const auto canDelete { [this]{ const auto o { resolve(m_selection) }; return o && App::Data().editable(*o->event); } };
 
-    add("new-event", "New Event", "⌃N", [this]{ newEventFromToolbar(); });
-    add("new-calendar", "New Calendar", "⌥⌃N", [this]{ newCalendar(); });
-    add("close", "Close", "⌃W", [this]{ setMapped(false); });
+    m_commands.add("new-event", "New Event", "⌃N", [this]{ newEventFromToolbar(); });
+    m_commands.add("new-calendar", "New Calendar", "⌥⌃N", [this]{ newCalendar(); });
+    m_commands.add("close", "Close", "⌃W", [this]{ setMapped(false); });
 
-    add("undo", "Undo", "⌃Z", []{ App::Undo(); }, []{ return App::CanUndo(); });
-    add("redo", "Redo", "⇧⌃Z", []{ App::Redo(); }, []{ return App::CanRedo(); });
-    add("delete", "Delete", "⌫", [this]{ deleteSelection(); }, canDelete);
-    add("get-info", "Get Info", "⌃I", [this]{
+    m_commands.add("undo", "Undo", "⌃Z", []{ App::Undo(); }, []{ return App::CanUndo(); }).dynamicTitle = []{ return App::UndoName(); };
+    m_commands.add("redo", "Redo", "⇧⌃Z", []{ App::Redo(); }, []{ return App::CanRedo(); }).dynamicTitle = []{ return App::RedoName(); };
+    m_commands.add("delete", "Delete", "⌫", [this]{ deleteSelection(); }, canDelete);
+    m_commands.add("get-info", "Get Info", "⌃I", [this]{
         if (const auto o { resolve(m_selection) })
             openEvent(m_selection, header, SkRect::MakeXYWH(17.f, 8.f, 200.f, 40.f));
     }, hasSelection);
-    add("find", "Find", "⌃F", [this]{ searchField.editor.setKeyboardFocus(true); });
+    m_commands.add("find", "Find", "⌃F", [this]{ searchField.editor.setKeyboardFocus(true); });
 
-    add("view-day", "Day", "⌃1", [this]{ setMode(ViewMode::Day); }, {}, [this]{ return m_mode == ViewMode::Day; });
-    add("view-week", "Week", "⌃2", [this]{ setMode(ViewMode::Week); }, {}, [this]{ return m_mode == ViewMode::Week; });
-    add("view-month", "Month", "⌃3", [this]{ setMode(ViewMode::Month); }, {}, [this]{ return m_mode == ViewMode::Month; });
-    add("view-year", "Year", "⌃4", [this]{ setMode(ViewMode::Year); }, {}, [this]{ return m_mode == ViewMode::Year; });
-    add("today", "Go to Today", "⌃T", [this]{ goToToday(); });
-    add("previous", "Previous", "⌃←", [this]{ step(-1); });
-    add("next", "Next", "⌃→", [this]{ step(1); });
-    add("sidebar", "Show Calendar List", "", [this]{ setSidebarShown(!m_sidebarShown); }, {}, [this]{ return m_sidebarShown; });
+    m_commands.add("view-day", "Day", "⌃1", [this]{ setMode(ViewMode::Day); }, {}, [this]{ return m_mode == ViewMode::Day; });
+    m_commands.add("view-week", "Week", "⌃2", [this]{ setMode(ViewMode::Week); }, {}, [this]{ return m_mode == ViewMode::Week; });
+    m_commands.add("view-month", "Month", "⌃3", [this]{ setMode(ViewMode::Month); }, {}, [this]{ return m_mode == ViewMode::Month; });
+    m_commands.add("view-year", "Year", "⌃4", [this]{ setMode(ViewMode::Year); }, {}, [this]{ return m_mode == ViewMode::Year; });
+    m_commands.add("today", "Go to Today", "⌃T", [this]{ goToToday(); });
+    m_commands.add("previous", "Previous", "⌃←", [this]{ step(-1); });
+    m_commands.add("next", "Next", "⌃→", [this]{ step(1); });
+    m_commands.add("sidebar", "Show Calendar List", "", [this]{ setSidebarShown(!m_sidebarShown); }, {}, [this]{ return m_sidebarShown; });
 
-    add("refresh", "Refresh Calendars", "⌃R", []{ App::Refresh(); });
+    m_commands.add("refresh", "Refresh Calendars", "⌃R", []{ App::Refresh(); });
 
-    add("minimize", "Minimize", "⌃M", [this]{ setMinimized(); });
-    add("zoom-window", "Zoom", "", [this]{ setMaximized(!maximized()); });
-    add("help", "Calendar Help", "", []{ CZProcess::SpawnDetached({ "xdg-open", "https://github.com/CuarzoSoftware/Calendar#readme" }); });
+    m_commands.add("minimize", "Minimize", "⌃M", [this]{ setMinimized(); });
+    m_commands.add("zoom-window", "Zoom", "", [this]{ setMaximized(!maximized()); });
+    m_commands.add("help", "Calendar Help", "", []{ CZProcess::SpawnDetached({ "xdg-open", "https://github.com/CuarzoSoftware/Calendar#readme" }); });
 
     // Escape: nothing selected
-    add("deselect", "Deselect", "Esc", [this]{ select({}); });
-}
+    m_commands.add("deselect", "Deselect", "Esc", [this]{ select({}); });
 
-void CalendarWindow::command(const std::string &id) noexcept
-{
-    const auto it { m_commands.find(id) };
-
-    if (it == m_commands.end() || (it->second.enabled && !it->second.enabled()))
-        return;
-
-    it->second.run();
-    updateMenuBar();
-}
-
-void CalendarWindow::buildMenuBar() noexcept
-{
-    auto heaven { App::Heaven() };
-
-    if (!heaven)
-        return;
-
-    m_topbar = HNTopbar::Make();
-
-    if (!m_topbar)
-        return;
-
-    const std::vector<std::pair<std::string, std::vector<std::string>>> menus {
+    m_commands.setMenuBar({
         { "File", { "new-event", "new-calendar", "-", "close" } },
         { "Edit", { "undo", "redo", "-", "delete", "-", "get-info", "-", "find" } },
         { "View", { "view-day", "view-week", "view-month", "view-year", "-", "today", "previous", "next", "-", "refresh", "-", "sidebar" } },
         { "Window", { "minimize", "zoom-window" } },
-        { "Help", { "help" } } };
-
-    for (const auto &[menuTitle, ids] : menus)
-    {
-        auto menu { HNMenu::Make(menuTitle, "", true, m_topbar.get()) };
-
-        if (!menu)
-            continue;
-
-        m_menuObjects.emplace_back(menu);
-        menu->onAboutToShow.subscribe(this, [this](HNMenu*){ updateMenuBar(); });
-
-        for (const auto &id : ids)
-        {
-            if (id == "-")
-            {
-                m_menuObjects.emplace_back(HNDivider::Make("", menu.get()));
-                continue;
-            }
-
-            const Command &c { m_commands[id] };
-
-            if (c.checked)
-            {
-                if (auto toggle { HNToggle::Make(c.title, "", c.shortcut, c.checked(), true, menu.get()) })
-                {
-                    toggle->onClicked.subscribe(this, [this, id](HNObject*){ command(id); });
-                    m_menuToggles.emplace_back(id, toggle);
-                }
-                continue;
-            }
-
-            if (auto action { HNAction::Make(c.title, "", c.shortcut, true, menu.get()) })
-            {
-                action->onClicked.subscribe(this, [this, id](HNObject*){ command(id); });
-                m_menuActions.emplace_back(id, action);
-            }
-        }
-    }
+        { "Help", { "help" } } });
 }
 
-void CalendarWindow::updateMenuBar() noexcept
+void CalendarWindow::command(const std::string &id) noexcept
 {
-    auto heaven { App::Heaven() };
-
-    if (!heaven || !m_topbar)
-        return;
-
-    for (auto &[id, action] : m_menuActions)
-    {
-        const Command &c { m_commands[id] };
-        action->setEnabled(!c.enabled || c.enabled());
-
-        if (id == "undo")
-            action->setTitle(App::UndoName());
-        else if (id == "redo")
-            action->setTitle(App::RedoName());
-    }
-
-    for (auto &[id, toggle] : m_menuToggles)
-        toggle->setChecked(m_commands[id].checked());
-
-    heaven->commit();
+    m_commands.run(id);
 }
 
 void CalendarWindow::keyboardKeyEvent(const CZKeyboardKeyEvent &e)
 {
     MToplevel::keyboardKeyEvent(e);
 
-    if (!e.isPressed)
+    if (!e.isPressed || m_commands.handleKey(e))
         return;
 
     // Typing in a field: the keys are its own
     if (dynamic_cast<AKCoreTextEditor*>(scene().keyboardFocus()))
         return;
 
-    const uint32_t code { e.code == KEY_DELETE ? uint32_t(KEY_BACKSPACE) : e.code };
-
-    // The modifiers held now, as the compositor tells (the app's keymap, shared by its surfaces):
-    // not tracked from this window's own key events, a modifier released while a popover had the
-    // keyboard (e.g. Ctrl after ⌃N) never reaches it
+    const uint32_t code { e.code };
     auto keymap { CZCore::Get()->keymap() };
-    const auto held { [&keymap](const char *mod){
-        return keymap && xkb_state_mod_name_is_active(keymap->state(), mod, XKB_STATE_MODS_DEPRESSED) > 0;
-    }};
-    const bool ctrl { held(XKB_MOD_NAME_CTRL) }, shift { held(XKB_MOD_NAME_SHIFT) }, alt { held(XKB_MOD_NAME_ALT) };
-
-    for (const auto &id : m_commandOrder)
-    {
-        const Command &c { m_commands[id] };
-
-        if (c.key != 0 && c.key == code && c.ctrl == ctrl && c.shift == shift && c.alt == alt)
-        {
-            command(id);
-            return;
-        }
-    }
+    const bool ctrl { keymap && keymap->ctrl() }, alt { keymap && keymap->alt() };
 
     // Arrows alone: the previous or next day, week, month or year
     if (!ctrl && !alt && (code == KEY_LEFT || code == KEY_RIGHT))

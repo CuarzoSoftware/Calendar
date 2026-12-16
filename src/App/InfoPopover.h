@@ -75,7 +75,6 @@ private:
     void updateEndDate() noexcept;
     void updateAlertChoices() noexcept;
     void setExpanded(bool expanded) noexcept;
-    void onUpdate() noexcept override;
     CZ::AKContainer &fieldRow(const std::string &label) noexcept;
     template <class T, class... Args>
     T &make(Args&&... args) noexcept

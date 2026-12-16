@@ -48,7 +48,7 @@ int main(int argc, char **argv)
     app->setAppId("org.cuarzo.Calendar");
     App::Load();
     App::InitBus();
-    App::Heaven(); // The menu bar's name
+    App::InitMenuBar();
 
     CalendarWindow &window { App::Window() };
     window.setMapped(true);

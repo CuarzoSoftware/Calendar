@@ -7,7 +7,6 @@
 #include <memory>
 #include <string>
 
-namespace CZ::HNClientAPI { class HNClient; }
 
 namespace CL
 {
@@ -93,11 +92,8 @@ namespace App
     /// The window (made on first use).
     CalendarWindow &Window() noexcept;
 
-    /// Shows the "About Calendar" window (the bar's "About" item).
-    void About(const std::string &activationToken) noexcept;
-
-    /// The menu bar's connection (Heaven), nullptr: no menu bar.
-    std::shared_ptr<CZ::HNClientAPI::HNClient> Heaven() noexcept;
+    /// The bar's app menu: its name, About (see MApp::setAbout()).
+    void InitMenuBar() noexcept;
 
     /// Owns `org.cuarzo.Calendar` on the session bus, so launching it again shows this one (see main()).
     void InitBus() noexcept;

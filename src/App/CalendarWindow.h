@@ -2,6 +2,8 @@
 #define CL_CALENDARWINDOW_H
 
 #include <App/Views.h>
+#include <CZ/Marco/MApp.h>
+#include <CZ/Marco/MCommands.h>
 #include <CZ/Marco/Roles/MToplevel.h>
 #include <CZ/Marco/Roles/MDialog.h>
 #include <CZ/Marco/Roles/MMenu.h>
@@ -22,7 +24,6 @@
 #include <string>
 #include <vector>
 
-namespace CZ::HNClientAPI { class HNTopbar; class HNObject; class HNAction; class HNToggle; }
 
 namespace CL
 {
@@ -106,12 +107,6 @@ public:
     /// The calendar new events go to.
     std::string defaultCalendar() const noexcept;
 
-    /// Shows a dialog over the window (replacing the one shown).
-    void dialog(std::unique_ptr<CZ::MDialog> dialog) noexcept;
-
-    /// Runs @p fn from the event loop, soon (not from the event being handled).
-    void later(std::function<void()> fn) noexcept;
-
     /// Runs a command by its id (menus, shortcuts; tests: CALENDAR_COMMANDS).
     void command(const std::string &id) noexcept;
 
@@ -119,24 +114,10 @@ protected:
     void keyboardKeyEvent(const CZ::CZKeyboardKeyEvent &e) override;
 
 private:
-    struct Command
-    {
-        std::string title, shortcut;
-        uint32_t key { 0 };
-        bool ctrl {}, shift {}, alt {};
-        std::function<void()> run;
-        std::function<bool()> enabled;
-        std::function<bool()> checked;
-    };
-
     void buildToolbar() noexcept;
     void placeModes() noexcept;
     void buildSidebar() noexcept;
     void addCommands() noexcept;
-    void add(const std::string &id, const std::string &title, const std::string &shortcut, std::function<void()> run,
-             std::function<bool()> enabled = {}, std::function<bool()> checked = {}) noexcept;
-    void buildMenuBar() noexcept;
-    void updateMenuBar() noexcept;
     void reloadViews() noexcept;
     void updateViews() noexcept;  // Which view is shown
     void setSidebarShown(bool shown) noexcept;
@@ -150,8 +131,6 @@ private:
     void showCalendarMenu(const std::string &id, const CZ::CZPointerButtonEvent &e) noexcept;
     void showCalendarMenuNow(const std::string &id, SkPoint pos, const CZ::CZInputEvent &press) noexcept;
     void newEventFromToolbar() noexcept;
-    void ask(const std::string &title, const std::string &message, const std::vector<std::string> &buttons,
-             std::function<void(size_t button)> then) noexcept;
 
     ViewMode m_mode { ViewMode::Month };
     Day m_date {}, m_today {};
@@ -194,21 +173,14 @@ private:
 
     /* Commands and menus */
 
-    std::map<std::string, Command> m_commands;
-    std::vector<std::string> m_commandOrder;
-    std::shared_ptr<CZ::HNClientAPI::HNTopbar> m_topbar;
-    std::vector<std::shared_ptr<CZ::HNClientAPI::HNObject>> m_menuObjects;
-    std::vector<std::pair<std::string, std::shared_ptr<CZ::HNClientAPI::HNAction>>> m_menuActions;
-    std::vector<std::pair<std::string, std::shared_ptr<CZ::HNClientAPI::HNToggle>>> m_menuToggles;
+    CZ::MCommands m_commands { this };
 
     /* Surfaces */
 
     std::unique_ptr<InfoPopover> m_popover;
-    std::unique_ptr<CZ::MDialog> m_dialog;
     CZ::MMenu m_menu;
 
-    CZ::CZTimer m_clock, m_laterTimer;
-    std::vector<std::function<void()>> m_later;
+    CZ::CZTimer m_clock;
 };
 
 }

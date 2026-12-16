@@ -6,8 +6,6 @@
 #include <CZ/Services/SVCalDAV.h>
 #include <CZ/Core/CZBusWorker.h>
 #include <CZ/Marco/MApp.h>
-#include <CZ/Marco/Roles/MAboutWindow.h>
-#include <CZ/Heaven/Client/HNClient.h>
 #include <CZ/Core/CZBus.h>
 #include <CZ/Core/CZEventSource.h>
 #include <CZ/Core/CZTimer.h>
@@ -48,7 +46,6 @@ static Store s_store;
 static std::deque<Step> s_undo, s_redo;
 static std::map<std::string, std::string> s_removed; // See RemoteChanges()
 static std::unique_ptr<CalendarWindow> s_window;
-static std::unique_ptr<MAboutWindow> s_about;
 static std::shared_ptr<CZBus> s_bus;
 static sd_bus_slot *s_object { nullptr };
 static std::shared_ptr<SVAccounts> s_accounts;
@@ -240,7 +237,6 @@ void Unload() noexcept
     for (auto &[id, arrived] : std::exchange(s_arriving, {}))
         arrived();
 
-    s_about.reset();
     s_window.reset(); // Saves what's being edited
     s_watch.reset();
     s_reload.reset();
@@ -943,11 +939,10 @@ CalendarWindow &Window() noexcept
     return *s_window;
 }
 
-void About(const std::string &activationToken) noexcept
+void InitMenuBar() noexcept
 {
-    if (!s_about)
-    {
-        s_about = std::make_unique<MAboutWindow>(MAboutWindow::Info {
+    auto app { MApp::Get() };
+    app->setAbout(MAboutWindow::Info {
             .name = "Calendar",
             .version = APP_VERSION,
             .description = "Keep track of your events, with alerts even while it's closed, and in sync with your Internet accounts.",
@@ -960,44 +955,8 @@ void About(const std::string &activationToken) noexcept
                 { "Part of", "Cuarzo Desktop", "https://github.com/CuarzoSoftware/Cuarzo" } },
             .copyright = "Copyright © 2026 Eduardo Hopperdietzel",
             .icon = "xfcalendar" });
-    }
 
-    s_about->open(activationToken);
-}
-
-std::shared_ptr<HNClientAPI::HNClient> Heaven() noexcept
-{
-    static std::shared_ptr<HNClientAPI::HNClient> client;
-    static bool tried { false };
-
-    if (!tried)
-    {
-        tried = true;
-        client = HNClientAPI::HNClient::GetOrMake();
-
-        if (client)
-        {
-            client->setName("Calendar");
-
-            // How the bar knows which windows are Calendar's
-            auto app { MApp::Get() };
-            client->setPrivateHandle(app->privateHandle());
-            app->onPrivateHandleChanged.subscribe(app.get(), []{
-                if (auto heaven { Heaven() })
-                {
-                    heaven->setPrivateHandle(MApp::Get()->privateHandle());
-                    heaven->commit();
-                }
-            });
-
-            // The bar's own "About" item, in the menu with the app's name
-            client->onAbout.subscribe(app.get(), []{ About(Heaven()->activationToken()); });
-            client->onQuit.subscribe(app.get(), []{ MApp::Get()->exit(); });
-            client->commit();
-        }
-    }
-
-    return client;
+    app->heaven(); // "About" and the menus (see MCommands)
 }
 
 /* ---------------------------------------- Single instance ---------------------------------------- */

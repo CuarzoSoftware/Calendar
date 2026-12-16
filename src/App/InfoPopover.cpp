@@ -73,16 +73,14 @@ InfoPopover::InfoPopover(CalendarWindow &window, const Occurrence &o, bool editT
     m_readOnly = !App::Data().editable(m_original);
     m_span = m_original.allDay ? 0 : DayNumber(DayOf(m_original.end)) - DayNumber(DayOf(m_original.start));
 
-    // The rows in a scroll view, which is as tall as they are (see onUpdate()) but may shrink: the
+    // The rows in a scroll view, which is as tall as they are (see MPopover::setFittedScroll()) but may shrink: the
     // compositor makes the popover shorter if it'd go past the screen (ResizeY, see open())
     content.layout().setWidth(Width);
     content.layout().setPadding(YGEdgeAll, 0.f);
     content.layout().setFlexShrink(1.f);
     content.layout().setMinHeight(0.f);
     scroll.setKeyboardScrolling(false); // The arrow keys move the fields' caret
-    scroll.layout().setFlexGrow(0.f);
-    scroll.layout().setFlexShrink(1.f);
-    scroll.layout().setMinHeight(0.f);
+    setFittedScroll(&scroll);
     body.layout().setWidthPercent(100.f);
     body.layout().setFlexShrink(0.f);
     body.layout().setGap(YGGutterRow, 8.f);
@@ -401,47 +399,10 @@ void InfoPopover::setExpanded(bool expanded) noexcept
     layout().setHeightAuto();
 }
 
-void InfoPopover::onUpdate() noexcept
-{
-    // The scroll view doesn't take its content's size by itself: it's given the rows' height (laid
-    // out first, as they are now), so the popover is sized by them (see MPopover::onUpdate())
-    scene().root()->layout().calculate();
-    const SkScalar height { body.layout().calculatedHeight() };
-
-    if (scroll.layout().height().unit != YGUnitPoint || scroll.layout().height().value != height)
-        scroll.layout().setHeight(height);
-
-    MPopover::onUpdate();
-}
-
 void InfoPopover::open(MToplevel &window, const SkIRect &rect, bool grab) noexcept
 {
-    setMapped(false);
-    setParent(&window);
-    setAnchorRect(rect);
-
     // At the right of the event, like Calendar's (at its left if there's no room)
-    setAnchor(Anchor::Right);
-    setGravity(Gravity::Right);
-    setConstraintAdjustment(SlideY | FlipX | SlideX | ResizeY); // Shorter (scrolling) if it doesn't fit
-    setOffset(SkIPoint::Make(6, 0));
-
-    // A grab, with the latest input event (the click or key that opened it): without one a popup
-    // never gets the keyboard, and its fields can't be typed in
-    auto app { AKApp::Get() };
-    const CZInputEvent *latest { nullptr };
-
-    if (app && grab)
-    {
-        const CZInputEvent &button = app->pointer().history().button;
-        const CZInputEvent &key = app->keyboard().history().key;
-
-        // The most recent one (Wayland timestamps, the same clock for both)
-        latest = Int32(key.ms - button.ms) > 0 ? &key : &button;
-    }
-
-    setGrab(latest);
-    setMapped(true);
+    popupBeside(window, rect, true, grab);
 }
 
 void InfoPopover::commit() noexcept
