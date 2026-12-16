@@ -20,20 +20,6 @@
 namespace CL
 {
 
-/// A borderless text field with a placeholder (the popover's title, location and notes).
-class PlainField final : public CZ::AKContainer
-{
-public:
-    PlainField(const std::string &placeholder, float fontSize, CZ::AKNode *parent = nullptr) noexcept;
-    CZ::AKCoreTextEditor editor { "", this };
-    CZ::AKText placeholder { "", this };
-    void setText(const std::string &text) noexcept;
-    const std::string &text() const noexcept { return editor.text(); }
-
-protected:
-    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
-};
-
 /// A row of the popover that's clicked (its date summary: shows the fields).
 class ClickableRow final : public CZ::AKContainer
 {
@@ -99,9 +85,9 @@ private:
     CZ::AKContainer body { YGFlexDirectionColumn, false, &scroll };
 
     CZ::AKContainer titleRow { YGFlexDirectionRow, false, &body };
-    PlainField title { "New Event", 20.f, &titleRow };
+    CZ::AKTextInput title { "New Event", &titleRow };
     CZ::MPopUpButton calendar { {}, &titleRow };
-    PlainField location { "Add Location", 13.f, &body };
+    CZ::AKTextInput location { "Add Location", &body };
     CZ::AKSolidColor line1 { CZ::AKTheme::Separator, &body };
 
     ClickableRow summary { YGFlexDirectionColumn, false, &body };
@@ -119,7 +105,7 @@ private:
     std::vector<int> m_alertMinutes; // Of alert's items (after "None")
 
     CZ::AKSolidColor line2 { CZ::AKTheme::Separator, &body };
-    PlainField notes { "Add Notes", 13.f, &body };
+    CZ::AKTextInput notes { "Add Notes", &body };
 };
 
 }

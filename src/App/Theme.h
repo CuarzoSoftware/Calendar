@@ -1,6 +1,7 @@
 #ifndef CL_THEME_H
 #define CL_THEME_H
 
+#include <CZ/AK/AKDraw.h>
 #include <CZ/Core/CZColorScheme.h>
 #include <CZ/skia/core/SkCanvas.h>
 #include <CZ/skia/core/SkColor.h>
@@ -42,28 +43,20 @@ SkColor EventText(SkColor color, CZ::CZColorScheme scheme) noexcept;
 /// @p a over @p b, by @p t (0: b, 1: a).
 SkColor Mix(SkColor a, SkColor b, float t) noexcept;
 
-enum class Weight { Regular, Medium, Semibold, Bold, Heavy };
+enum class Weight { Regular = 400, Medium = 500, Semibold = 600, Bold = 700, Heavy = 800 };
 
 /// The UI font ("Inter") at @p size points.
-SkFont Font(float size, Weight weight = Weight::Regular) noexcept;
+inline SkFont Font(float size, Weight weight = Weight::Regular) noexcept { return CZ::AKDraw::Font(size, int(weight)); }
 
-enum class Align { Left, Center, Right };
-
-float TextWidth(std::string_view text, const SkFont &font) noexcept;
-
-/// Draws @p text at the baseline @p y (x: its left, center or right edge). Returns its width.
-float DrawText(SkCanvas &c, std::string_view text, float x, float y, const SkFont &font, SkColor color, Align align = Align::Left) noexcept;
-
-/// @p text cut to @p maxWidth with "…".
-std::string Elide(std::string_view text, const SkFont &font, float maxWidth) noexcept;
-
-/// The baseline centering @p font's capitals in [@p top, @p top + @p height].
-float CenterBaseline(const SkFont &font, float top, float height) noexcept;
-
-void FillRect(SkCanvas &c, const SkRect &rect, SkColor color) noexcept;
-void FillRRect(SkCanvas &c, const SkRect &rect, float radius, SkColor color) noexcept;
-void FillCircle(SkCanvas &c, float cx, float cy, float radius, SkColor color) noexcept;
-void Line(SkCanvas &c, float x0, float y0, float x1, float y1, SkColor color, float width = 1.f) noexcept;
+using CZ::AKDraw::Align;
+using CZ::AKDraw::TextWidth;
+using CZ::AKDraw::DrawText;
+using CZ::AKDraw::Elide;
+using CZ::AKDraw::CenterBaseline;
+using CZ::AKDraw::FillRect;
+using CZ::AKDraw::FillRRect;
+using CZ::AKDraw::FillCircle;
+using CZ::AKDraw::Line;
 
 }
 

@@ -14,42 +14,6 @@ using namespace CZ;
 namespace CL
 {
 
-/* ----------------------------------------- PlainField ----------------------------------------- */
-
-PlainField::PlainField(const std::string &placeholderText, float fontSize, AKNode *parent) noexcept : AKContainer(YGFlexDirectionRow, false, parent)
-{
-    layout().setFlexShrink(1.f);
-    editor.setEditable(true);
-    editor.setFontSize(fontSize);
-    editor.setTextColor(AKTheme::Label);
-    editor.layout().setFlex(1.f);
-    editor.layout().setMinWidth(4.f);
-
-    placeholder.setText(placeholderText);
-    placeholder.setFontSize(fontSize);
-    placeholder.setTextColor(AKTheme::TertiaryLabel);
-    placeholder.layout().setPositionType(YGPositionTypeAbsolute);
-    placeholder.layout().setPosition(YGEdgeLeft, 0.f);
-    placeholder.layout().setPosition(YGEdgeTop, 0.f);
-    placeholder.setPassive();
-
-    editor.onTextChanged.subscribe(this, [this]{ placeholder.setVisible(editor.text().empty()); });
-}
-
-void PlainField::setText(const std::string &text) noexcept
-{
-    editor.setText(text);
-    placeholder.setVisible(text.empty());
-}
-
-void PlainField::pointerButtonEvent(const CZPointerButtonEvent &e)
-{
-    AKContainer::pointerButtonEvent(e);
-
-    if (e.pressed && e.button == BTN_LEFT)
-        editor.setKeyboardFocus(true);
-}
-
 void ClickableRow::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
     AKContainer::pointerButtonEvent(e);
@@ -89,6 +53,10 @@ InfoPopover::InfoPopover(CalendarWindow &window, const Occurrence &o, bool editT
 
     titleRow.layout().setAlignItems(YGAlignCenter);
     titleRow.layout().setGap(YGGutterColumn, 8.f);
+    for (AKTextInput *field : { &title, &location, &notes })
+        field->setBorderless();
+
+    title.setFontSize(20.f);
     title.layout().setFlex(1.f);
     title.editor.setFontStyle(SkFontStyle(SkFontStyle::kMedium_Weight, SkFontStyle::kNormal_Width, SkFontStyle::kUpright_Slant));
     calendar.layout().setFlexShrink(0.f);
@@ -206,11 +174,8 @@ InfoPopover::InfoPopover(CalendarWindow &window, const Occurrence &o, bool editT
     // Shown only
     if (m_readOnly)
     {
-        for (PlainField *field : { &title, &location, &notes })
-        {
-            field->setPassive();
-            field->editor.setPassive();
-        }
+        for (AKTextInput *field : { &title, &location, &notes })
+            field->setReadOnly(true);
 
         for (AKTextInput *input : { &startDate, &startTime, &endDate, &endTime, &endRepeatDate })
         {
