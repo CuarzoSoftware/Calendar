@@ -6,6 +6,7 @@
 #include <CZ/Services/SVCalDAV.h>
 #include <CZ/Core/CZBusWorker.h>
 #include <CZ/Marco/MApp.h>
+#include <CZ/Marco/Roles/MAboutWindow.h>
 #include <CZ/Heaven/Client/HNClient.h>
 #include <CZ/Core/CZBus.h>
 #include <CZ/Core/CZEventSource.h>
@@ -47,6 +48,7 @@ static Store s_store;
 static std::deque<Step> s_undo, s_redo;
 static std::map<std::string, std::string> s_removed; // See RemoteChanges()
 static std::unique_ptr<CalendarWindow> s_window;
+static std::unique_ptr<MAboutWindow> s_about;
 static std::shared_ptr<CZBus> s_bus;
 static sd_bus_slot *s_object { nullptr };
 static std::shared_ptr<SVAccounts> s_accounts;
@@ -238,6 +240,7 @@ void Unload() noexcept
     for (auto &[id, arrived] : std::exchange(s_arriving, {}))
         arrived();
 
+    s_about.reset();
     s_window.reset(); // Saves what's being edited
     s_watch.reset();
     s_reload.reset();
@@ -940,6 +943,28 @@ CalendarWindow &Window() noexcept
     return *s_window;
 }
 
+void About(const std::string &activationToken) noexcept
+{
+    if (!s_about)
+    {
+        s_about = std::make_unique<MAboutWindow>(MAboutWindow::Info {
+            .name = "Calendar",
+            .version = APP_VERSION,
+            .description = "Keep track of your events, with alerts even while it's closed, and in sync with your Internet accounts.",
+            .details = {
+                { "Developer", "Eduardo Hopperdietzel" },
+                { "Contact", "ehopperdietzel@gmail.com", "mailto:ehopperdietzel@gmail.com" },
+                { "Source Code", "github.com/CuarzoSoftware/Calendar", "https://github.com/CuarzoSoftware/Calendar" },
+                { "Report a Bug", "Issues on GitHub", "https://github.com/CuarzoSoftware/Calendar/issues" },
+                { "License", "GNU LGPL 2.1", "https://github.com/CuarzoSoftware/Calendar/blob/main/LICENSE" },
+                { "Part of", "Cuarzo Desktop", "https://github.com/CuarzoSoftware/Cuarzo" } },
+            .copyright = "Copyright © 2026 Eduardo Hopperdietzel",
+            .icon = "xfcalendar" });
+    }
+
+    s_about->open(activationToken);
+}
+
 std::shared_ptr<HNClientAPI::HNClient> Heaven() noexcept
 {
     static std::shared_ptr<HNClientAPI::HNClient> client;
@@ -964,6 +989,9 @@ std::shared_ptr<HNClientAPI::HNClient> Heaven() noexcept
                     heaven->commit();
                 }
             });
+
+            // The bar's own "About" item, in the menu with the app's name
+            client->onAbout.subscribe(app.get(), []{ About(Heaven()->activationToken()); });
             client->onQuit.subscribe(app.get(), []{ MApp::Get()->exit(); });
             client->commit();
         }

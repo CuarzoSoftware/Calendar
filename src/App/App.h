@@ -93,6 +93,9 @@ namespace App
     /// The window (made on first use).
     CalendarWindow &Window() noexcept;
 
+    /// Shows the "About Calendar" window (the bar's "About" item).
+    void About(const std::string &activationToken) noexcept;
+
     /// The menu bar's connection (Heaven), nullptr: no menu bar.
     std::shared_ptr<CZ::HNClientAPI::HNClient> Heaven() noexcept;
 

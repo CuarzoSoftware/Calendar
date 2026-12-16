@@ -58,6 +58,7 @@ if get_option('app')
         'cz-calendar',
         sources : run_command('find', './src/App', '-type', 'f', '-name', '*.cpp', check : false).stdout().strip().split('\n'),
         include_directories : ['./src'],
+        cpp_args : ['-DAPP_VERSION="' + meson.project_version() + '"'],
         dependencies : [
             model_dep,
             cz_core_dep,

@@ -117,7 +117,6 @@ public:
 
 protected:
     void keyboardKeyEvent(const CZ::CZKeyboardKeyEvent &e) override;
-    void layoutEvent(const CZ::CZLayoutEvent &e) override;
 
 private:
     struct Command
@@ -131,6 +130,7 @@ private:
     };
 
     void buildToolbar() noexcept;
+    void placeModes() noexcept;
     void buildSidebar() noexcept;
     void addCommands() noexcept;
     void add(const std::string &id, const std::string &title, const std::string &shortcut, std::function<void()> run,

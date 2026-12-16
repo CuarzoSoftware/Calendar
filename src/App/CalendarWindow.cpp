@@ -32,6 +32,7 @@ using namespace CZ::HNClientAPI;
 namespace CL
 {
 
+static constexpr float ModesWidth { 256.f }; // Day | Week | Month | Year
 static constexpr float ToolbarHeight { 38.f };
 
 // What a shortcut's last part is ("N", "1", "←"...)
@@ -73,7 +74,7 @@ CalendarWindow::CalendarWindow() noexcept
     layout().setFlexDirection(YGFlexDirectionRow);
     layout().setWidth(1040.f);
     layout().setHeight(720.f);
-    setMinSize(SkISize::Make(640, 460));
+    setMinSize(SkISize::Make(760, 460));
     setKeyboardFocusable(true);
 
     m_today = Today();
@@ -183,8 +184,8 @@ CalendarWindow::~CalendarWindow() noexcept
 
 void CalendarWindow::buildSidebar() noexcept
 {
-    sidebar.setWidth(180.f);
-    sidebar.setWidthRange(150.f, 300.f);
+    sidebar.setWidth(220.f);
+    sidebar.setWidthRange(160.f, 300.f);
     sidebar.header.layout().setHeight(ToolbarHeight);
     sidebar.header.layout().setAlignItems(YGAlignCenter);
     sidebar.header.layout().setGap(YGGutterColumn, 2.f);
@@ -233,7 +234,7 @@ void CalendarWindow::buildToolbar() noexcept
 
     toolbarSpacer.layout().setFlex(1.f);
     toolbarSpacer.userCaps.add(UCWindowMove);
-    searchField.layout().setWidth(200.f);
+    searchField.layout().setFlexShrink(0.f); // Its width is set by placeModes()
     searchField.onTextChanged.subscribe(this, [this](const std::string &text){
         const bool shown { !text.empty() };
         searchResults.setVisible(shown);
@@ -241,18 +242,24 @@ void CalendarWindow::buildToolbar() noexcept
         searchResults.setQuery(text);
     });
 
-    // Centered over the views (placed by layoutEvent())
+    // Centered over the views (placed by placeModes())
     modes.layout().setPositionType(YGPositionTypeAbsolute);
-    modes.layout().setWidth(256.f);
+    modes.layout().setWidth(ModesWidth);
     modes.setSelectedIndex(size_t(m_mode));
     modes.onSelected.subscribe(this, [this](size_t index){ setMode(ViewMode(index)); });
+    toolbar.onLayoutChanged.subscribe(this, [this](const CZLayoutEvent &){ placeModes(); });
 }
 
-void CalendarWindow::layoutEvent(const CZLayoutEvent &e)
+void CalendarWindow::placeModes() noexcept
 {
-    MToplevel::layoutEvent(e);
-    const float width { main.layout().calculatedWidth() }; // Its new one (worldRect() is still the old)
-    modes.layout().setPosition(YGEdgeLeft, std::max(120.f, (width - 256.f) * 0.5f));
+    const float width { toolbar.layout().calculatedWidth() }; // Its new one (worldRect() is still the old)
+
+    // Too narrow to center them: they move to the left and the search field gets smaller
+    const float left { addButton.layout().calculatedLeft() + addButton.layout().calculatedWidth() + 12.f };
+    const float searchWidth { std::clamp(width - 10.f - 12.f - left - ModesWidth, 90.f, 200.f) };
+    const float right { width - 10.f - searchWidth - 12.f - ModesWidth };
+    searchField.layout().setWidth(searchWidth);
+    modes.layout().setPosition(YGEdgeLeft, std::max(left, std::min(right, (width - ModesWidth) * 0.5f)));
     modes.layout().setPosition(YGEdgeTop, (ToolbarHeight - AKSegmentedControl::Height) * 0.5f);
 }
 
