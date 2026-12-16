@@ -7,16 +7,7 @@
 using namespace CZ;
 using namespace CL;
 
-static constexpr UInt32 PeriodMs { 5 * 60 * 1000 };
-static constexpr UInt32 RetryMs { 60 * 1000 }; // With changes to send
-
-struct Syncer::Result
-{
-    bool ok { false };
-    bool unauthorized { false };
-    std::string error;
-    std::vector<std::string> log; // Things to tell
-};
+using Result = SVAccountSync::Result;
 
 /* ---------------------------------------- In the worker ---------------------------------------- */
 
@@ -30,12 +21,6 @@ static bool Contains(const std::vector<std::string> &list, const std::string &va
     return std::find(list.begin(), list.end(), value) != list.end();
 }
 
-/// Something that may work later (else the server refused it for good).
-static bool Temporary(const SVCalDAV::Response &r) noexcept
-{
-    return r.status == 0 || r.status == 401 || r.status == 407 || r.status == 408 || r.status == 429 || r.status >= 500;
-}
-
 /// Has the calendar @p id read again.
 static void Forget(RemoteCache &cache, const std::string &id) noexcept
 {
@@ -45,7 +30,7 @@ static void Forget(RemoteCache &cache, const std::string &id) noexcept
 }
 
 /// Sends the new name or color of a calendar. False: the server can't be used now.
-static bool SendCalendar(const std::string &account, const RemoteChange &change, SVCalDAV &dav, RemoteCache &cache, Syncer::Result &result) noexcept
+static bool SendCalendar(const std::string &account, const RemoteChange &change, SVCalDAV &dav, RemoteCache &cache, Result &result) noexcept
 {
     const auto it { std::find_if(cache.calendars.begin(), cache.calendars.end(), [&change](const auto &e){ return e.calendar.id == change.calendar; }) };
 
@@ -65,19 +50,15 @@ static bool SendCalendar(const std::string &account, const RemoteChange &change,
 
         const auto r { dav.updateCalendar(change.href, naming ? *change.name : "", naming ? "" : color) };
 
-        if (r.status >= 200 && r.status < 300)
+        if (r.ok())
         {
             if (naming)
                 it->calendar.name = *change.name;
             else
                 it->calendar.color = it->calendar.serverColor = *change.color;
         }
-        else if (Temporary(r))
-        {
-            result.unauthorized = r.status == 401;
-            result.error = r.error.empty() ? "The server answered " + std::to_string(r.status) : r.error;
-            return false;
-        }
+        else if (r.temporary())
+            return result.fail(r);
         else
         {
             const std::string text { std::string("The server didn't let the ") + (naming ? "name" : "color") + " of “" + it->calendar.name + "” be changed." };
@@ -90,7 +71,7 @@ static bool SendCalendar(const std::string &account, const RemoteChange &change,
 }
 
 /// Sends the changes made here. False: the server can't be used now.
-static bool Send(const std::string &account, SVCalDAV &dav, RemoteCache &cache, Syncer::Result &result) noexcept
+static bool Send(const std::string &account, SVCalDAV &dav, RemoteCache &cache, Result &result) noexcept
 {
     for (const RemoteChange &change : ReadOutbox(account))
     {
@@ -116,14 +97,10 @@ static bool Send(const std::string &account, SVCalDAV &dav, RemoteCache &cache, 
         {
             const auto r { dav.deleteEvent(change.href, it->second.etag) };
 
-            if ((r.status >= 200 && r.status < 300) || r.status == 404 || r.status == 410)
+            if (r.ok() || r.gone())
                 cache.resources.erase(it);
-            else if (Temporary(r))
-            {
-                result.unauthorized = r.status == 401;
-                result.error = r.error.empty() ? "The server answered " + std::to_string(r.status) : r.error;
-                return false;
-            }
+            else if (r.temporary())
+                return result.fail(r);
             else
                 dropped = r.status == 412 ? "it changed in the server too" : "the server answered " + std::to_string(r.status);
         }
@@ -131,7 +108,7 @@ static bool Send(const std::string &account, SVCalDAV &dav, RemoteCache &cache, 
         {
             const auto r { dav.putEvent(change.href, change.ics, exists ? it->second.etag : "") };
 
-            if (r.status >= 200 && r.status < 300)
+            if (r.ok())
             {
                 RemoteCache::Item &item { cache.resources[change.href] };
 
@@ -158,12 +135,8 @@ static bool Send(const std::string &account, SVCalDAV &dav, RemoteCache &cache, 
                         Forget(cache, change.calendar);
                 }
             }
-            else if (Temporary(r))
-            {
-                result.unauthorized = r.status == 401;
-                result.error = r.error.empty() ? "The server answered " + std::to_string(r.status) : r.error;
-                return false;
-            }
+            else if (r.temporary())
+                return result.fail(r);
             else
                 dropped = r.status == 412 ? "it changed in the server too" : "the server answered " + std::to_string(r.status);
         }
@@ -181,10 +154,7 @@ static bool Send(const std::string &account, SVCalDAV &dav, RemoteCache &cache, 
 
         // Kept in the cache first: in between, what Calendar shows is the same
         if (!cache.save(account))
-        {
-            result.error = "Can't write the calendars' files";
-            return false;
-        }
+            return result.fail("Can't write the calendars' files");
 
         EditOutbox(account, [&change](std::vector<RemoteChange> &changes){
             // Changed again meanwhile: that one has another id
@@ -196,7 +166,7 @@ static bool Send(const std::string &account, SVCalDAV &dav, RemoteCache &cache, 
 }
 
 /// Reads what changed in the server.
-static bool Receive(const std::string &account, const std::string &home, SVCalDAV &dav, RemoteCache &cache, Syncer::Result &result) noexcept
+static bool Receive(const std::string &account, const std::string &home, SVCalDAV &dav, RemoteCache &cache, Result &result) noexcept
 {
     std::string error;
     const std::vector<SVCalDAVCalendar> calendars { dav.calendars(home, &error) };
@@ -204,8 +174,7 @@ static bool Receive(const std::string &account, const std::string &home, SVCalDA
     if (!error.empty())
     {
         result.unauthorized = error.ends_with(" 401");
-        result.error = error;
-        return false;
+        return result.fail(error);
     }
 
     // The calendars
@@ -242,10 +211,7 @@ static bool Receive(const std::string &account, const std::string &home, SVCalDA
     changed |= std::erase_if(cache.resources, [&cache](const auto &r){ return !cache.calendar(r.second.calendar); }) > 0;
 
     if (changed && !cache.save(account))
-    {
-        result.error = "Can't write the calendars' files";
-        return false;
-    }
+        return result.fail("Can't write the calendars' files");
 
     // Their events, of the ones where something changed
     const auto upToDate { [&](size_t i){ return !tags[i].empty() && cache.calendars[i].ctag == tags[i]; } };
@@ -268,10 +234,7 @@ static bool Receive(const std::string &account, const std::string &home, SVCalDA
         const std::vector<SVCalDAVResource> there { dav.eventTags(entry.calendar.url, &error) };
 
         if (!error.empty())
-        {
-            result.error = entry.calendar.name + ": " + error;
-            return false;
-        }
+            return result.fail(error, entry.calendar.name);
 
         std::set<std::string> hrefs;
         std::vector<std::string> wanted;
@@ -308,173 +271,64 @@ static bool Receive(const std::string &account, const std::string &home, SVCalDA
             result.log.push_back(entry.calendar.name + ": " + std::to_string(read) + " events read, " + std::to_string(gone) + " removed");
 
         if (!error.empty())
-        {
-            result.error = entry.calendar.name + ": " + error;
-            return false;
-        }
+            return result.fail(error, entry.calendar.name);
     }
 
     return true;
 }
 
+/// Syncs @p account (in a worker thread).
+static void Sync(const SVAccount &account, const std::string &password, const std::atomic<bool> &cancel, Result &result) noexcept
+{
+    const std::string &id { account.id };
+    SVCalDAV dav { account.username, password };
+    dav.setCancelFlag(&cancel);
+
+    RemoteCache cache;
+    cache.load(id);
+
+    // Calendar shows it: all of them until it's known which ones changed
+    std::set<std::string> syncing;
+
+    for (const auto &entry : cache.calendars)
+        syncing.insert(entry.calendar.id);
+
+    SetSyncing(id, syncing);
+    result.ok = Send(id, dav, cache, result) && Receive(id, account.calendarHome, dav, cache, result);
+    SetSyncing(id, {});
+}
+
 /* -------------------------------------- In the main thread -------------------------------------- */
 
-Syncer::Syncer(TDTask &task, std::function<void()> onChanged) noexcept :
-    m_task(task), m_onChanged(std::move(onChanged)),
-    m_worker(std::make_unique<CZBusWorker>(CZBusWorker::User))
+static SVAccountSync::Client Client(TDTask &task) noexcept
 {
+    // Before anything looks for them
     std::error_code ec;
     std::filesystem::create_directories(AccountsDir(), ec);
 
-    // Left by one that crashed
-    for (const SVAccount &account : m_accounts->accounts())
-        SetSyncing(account.id, {});
-
-    m_monitor = std::make_unique<TDFileMonitor>(AccountsDir(), [this](TDFileMonitor*){ filesChanged(); });
-
-    m_timer.setCallback([this](CZTimer*){ sync(false); });
-
-    m_accounts->onChanged.subscribe(this, [this]{
-        m_passwords.clear();
-        sync(true);
-    });
-
-    sync(true);
+    return {
+        .appId = Syncer::AppId,
+        .content = "Calendars",
+        .service = SVAccount::Calendars,
+        .stored = []{ return RemoteCache::Accounts(); },
+        .remove = [](const std::string &id){ RemoteCache::Remove(id); },
+        .pending = [](const std::string &id){ return !ReadOutbox(id).empty(); },
+        .idle = [](const std::string &id){ SetSyncing(id, {}); },
+        .sync = Sync,
+        .log = [&task](CZLogLevel level, const std::string &text){ task.log()(level, "{}", text); }
+    };
 }
 
-Syncer::~Syncer() noexcept
-{
-    m_quit = true; // Requests stop
-    m_worker.reset();
-}
+Syncer::Syncer(TDTask &task, std::function<void()> onChanged) noexcept :
+    m_onChanged(std::move(onChanged)), m_sync(Client(task)), m_monitor(AccountsDir(), [this](TDFileMonitor*){ filesChanged(); })
+{}
 
 void Syncer::filesChanged() noexcept
 {
     if (m_onChanged)
         m_onChanged();
 
-    std::error_code ec;
-
     // Calendar asks for it, or it changed something
-    if (std::filesystem::remove(SyncRequestPath(), ec))
-        sync(true);
-    else
-        for (const SVAccount &account : m_accounts->accounts())
-            if (!m_busy.contains(account.id) && !ReadOutbox(account.id).empty())
-            {
-                sync(false);
-                break;
-            }
-}
-
-void Syncer::sync(bool now) noexcept
-{
-    m_timer.start(PeriodMs);
-
-    if (now)
-        m_stopped.clear();
-
-    const bool allowed { m_accounts->access(AppId) == SVAccounts::Access::Allowed };
-    const auto used { [&](const SVAccount &a){ return allowed && a.type == SVAccount::Type::CalDAV && a.uses(SVAccount::Calendars); } };
-
-    // Accounts removed, or that Calendar can't use any more
-    for (const std::string &id : RemoteCache::Accounts())
-        if (const SVAccount *account { m_accounts->find(id) }; (!account || !used(*account)) && !m_busy.contains(id))
-        {
-            m_task.log()(CZInfo, "Calendars of the account {} removed", id);
-            RemoteCache::Remove(id);
-        }
-
-    for (const SVAccount &account : m_accounts->accounts())
-    {
-        if (!used(account) || m_stopped.contains(account.id))
-            continue;
-
-        if (const auto it { m_busy.find(account.id) }; it != m_busy.end())
-        {
-            it->second = true;
-            continue;
-        }
-
-        m_busy[account.id] = false;
-
-        if (const auto it { m_passwords.find(account.id) }; it != m_passwords.end())
-        {
-            syncAccount(account, it->second);
-            continue;
-        }
-
-        std::weak_ptr<int> alive { m_alive };
-        m_accounts->password(account.id, AppId, [this, alive, id { account.id }](std::optional<std::string> password){
-            if (alive.expired())
-                return;
-
-            const SVAccount *account { m_accounts->find(id) };
-
-            if (!password || !account)
-            {
-                m_busy.erase(id);
-                m_stopped[id] = true; // Not again until something changes: the keyring may ask each time
-                m_task.log()(CZWarning, "The password of the account {} couldn't be read", id);
-                return;
-            }
-
-            m_passwords[id] = *password;
-            syncAccount(*account, *password);
-        });
-    }
-}
-
-void Syncer::syncAccount(const SVAccount &account, const std::string &password) noexcept
-{
-    m_worker->run([this, id { account.id }, home { account.calendarHome }, username { account.username }, password](sd_bus*) -> std::function<void()> {
-        auto result { std::make_shared<Result>() };
-        SVCalDAV dav { username, password };
-        dav.setCancelFlag(&m_quit);
-
-        RemoteCache cache;
-        cache.load(id);
-
-        // Calendar shows it: all of them until it's known which ones changed
-        std::set<std::string> syncing;
-
-        for (const auto &entry : cache.calendars)
-            syncing.insert(entry.calendar.id);
-
-        SetSyncing(id, syncing);
-        result->ok = Send(id, dav, cache, *result) && Receive(id, home, dav, cache, *result);
-        SetSyncing(id, {});
-
-        return [this, id, result]{ done(id, *result); };
-    });
-}
-
-void Syncer::done(const std::string &id, const Result &result) noexcept
-{
-    const bool again { m_busy[id] };
-    m_busy.erase(id);
-
-    for (const std::string &line : result.log)
-        m_task.log()(CZInfo, "{}", line);
-
-    if (result.unauthorized)
-    {
-        m_task.log()(CZWarning, "The server rejected the password of the account {}", id);
-        m_passwords.erase(id);
-        m_stopped[id] = true;
-        return;
-    }
-
-    if (!result.ok)
-        m_task.log()(CZWarning, "The account {} couldn't be synced: {}", id, result.error);
-
-    // Removed or turned off meanwhile
-    const SVAccount *account { m_accounts->find(id) };
-
-    if (!account || !account->uses(SVAccount::Calendars) || m_accounts->access(AppId) != SVAccounts::Access::Allowed || (again && result.ok))
-        sync(false);
-    else if (!result.ok && !ReadOutbox(id).empty())
-        m_timer.start(RetryMs);
-    else if (result.ok && !ReadOutbox(id).empty())
-        sync(false); // Changed while it was syncing
+    std::error_code ec;
+    m_sync.filesChanged(std::filesystem::remove(SyncRequestPath(), ec));
 }
