@@ -6,7 +6,6 @@
 #include <CZ/Services/SVCalDAV.h>
 #include <CZ/Core/CZBusWorker.h>
 #include <CZ/Marco/MApp.h>
-#include <CZ/Core/CZBus.h>
 #include <CZ/Core/CZEventSource.h>
 #include <CZ/Core/CZTimer.h>
 #include <systemd/sd-bus.h>
@@ -26,8 +25,6 @@ using namespace CZ;
 namespace CL::App
 {
 
-static constexpr const char *BusName { "org.cuarzo.Calendar" };
-static constexpr const char *BusPath { "/org/cuarzo/Calendar" };
 static constexpr const char *AppId { "org.cuarzo.Calendar" };   // For the Internet accounts
 static constexpr size_t MaxUndo { 100 };
 
@@ -46,8 +43,6 @@ static Store s_store;
 static std::deque<Step> s_undo, s_redo;
 static std::map<std::string, std::string> s_removed; // See RemoteChanges()
 static std::unique_ptr<CalendarWindow> s_window;
-static std::shared_ptr<CZBus> s_bus;
-static sd_bus_slot *s_object { nullptr };
 static std::shared_ptr<SVAccounts> s_accounts;
 static std::shared_ptr<CZEventSource> s_watch;
 static std::unique_ptr<CZTimer> s_reload;
@@ -959,57 +954,13 @@ void InitMenuBar() noexcept
     app->heaven(); // "About" and the menus (see MCommands)
 }
 
-/* ---------------------------------------- Single instance ---------------------------------------- */
+/* ---------------------------------------- Asked for ---------------------------------------- */
 
-static int ShowMethod(sd_bus_message *m, void *, sd_bus_error *)
+void Handle(const MAppRequest &request) noexcept
 {
-    const char *event { "" };
-    int64_t date { 0 };
-    sd_bus_message_read(m, "sx", &event, &date);
-    const std::string id { event ? event : "" };
-
-    // From the event loop (not inside the bus callback)
-    CZTimer::OneShot(0, [id, date](CZTimer*){ Window().present(id, date); });
-    return sd_bus_reply_method_return(m, "");
-}
-
-static const sd_bus_vtable CalendarVTable[] {
-    SD_BUS_VTABLE_START(0),
-    SD_BUS_METHOD("Show", "sx", "", ShowMethod, SD_BUS_VTABLE_UNPRIVILEGED),
-    SD_BUS_VTABLE_END
-};
-
-void InitBus() noexcept
-{
-    s_bus = CZBus::GetOrMakeUser();
-
-    if (!s_bus)
-        return;
-
-    if (sd_bus_add_object_vtable(s_bus->bus(), &s_object, BusPath, BusName, CalendarVTable, nullptr) >= 0)
-        sd_bus_request_name(s_bus->bus(), BusName, 0);
-}
-
-bool ShowInRunning(const std::string &event, Time date) noexcept
-{
-    sd_bus *bus { nullptr };
-
-    if (sd_bus_open_user(&bus) < 0)
-        return false;
-
-    sd_bus_message *call { nullptr };
-    sd_bus_error error SD_BUS_ERROR_NULL;
-    bool done { false };
-
-    if (sd_bus_message_new_method_call(bus, &call, BusName, BusPath, BusName, "Show") >= 0 &&
-        sd_bus_message_set_auto_start(call, false) >= 0 &&
-        sd_bus_message_append(call, "sx", event.c_str(), int64_t(date)) >= 0)
-        done = sd_bus_call(bus, call, 2000000, &error, nullptr) >= 0;
-
-    sd_bus_error_free(&error);
-    sd_bus_message_unref(call);
-    sd_bus_flush_close_unref(bus);
-    return done;
+    // "show-event": its ID and the date of its occurrence
+    const bool event { request.action == "show-event" };
+    Window().present(event ? request.parameter() : "", event ? strtoll(request.parameter(1).c_str(), nullptr, 10) : 0, request.activationToken);
 }
 
 int FirstWeekDay() noexcept

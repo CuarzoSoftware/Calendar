@@ -13,8 +13,8 @@ using namespace CL;
 
 int main(int argc, char **argv)
 {
-    std::string event;
-    Time date { 0 };
+    MAppRequest request;
+    std::string event, date;
 
     for (int i = 1; i < argc; i++)
     {
@@ -33,11 +33,17 @@ int main(int argc, char **argv)
         if (!strcmp(argv[i], "--show-event") && i + 1 < argc)
             event = argv[++i];
         else if (!strcmp(argv[i], "--date") && i + 1 < argc)
-            date = strtoll(argv[++i], nullptr, 10);
+            date = argv[++i];
+    }
+
+    if (!event.empty())
+    {
+        request.action = "show-event";
+        request.parameters = { event, date };
     }
 
     // Already running: that one comes forward (and shows the event)
-    if (App::ShowInRunning(event, date))
+    if (request.send("org.cuarzo.Calendar"))
         return 0;
 
     auto app { MApp::Make() };
@@ -47,16 +53,15 @@ int main(int argc, char **argv)
 
     app->setAppId("org.cuarzo.Calendar");
     App::Load();
-    App::InitBus();
+    app->setRequestHandler(App::Handle);
     App::InitMenuBar();
 
-    CalendarWindow &window { App::Window() };
-    window.setMapped(true);
+    App::Window().setMapped(true);
     App::AskForAccounts();
     App::CheckProblems();
 
     if (!event.empty())
-        window.present(event, date);
+        App::Handle(request);
 
     // For scripts and tests: commands run a second apart ("view-week,next,today")
     std::vector<std::string> commands;

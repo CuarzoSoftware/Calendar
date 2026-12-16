@@ -3,6 +3,7 @@
 
 #include <Model/Store.h>
 #include <CZ/Core/CZSignal.h>
+#include <CZ/Marco/MAppRequest.h>
 #include <functional>
 #include <memory>
 #include <string>
@@ -95,11 +96,9 @@ namespace App
     /// The bar's app menu: its name, About (see MApp::setAbout()).
     void InitMenuBar() noexcept;
 
-    /// Owns `org.cuarzo.Calendar` on the session bus, so launching it again shows this one (see main()).
-    void InitBus() noexcept;
-
-    /// Asks the instance already running to show @p event (empty: just come forward). False: none runs.
-    bool ShowInRunning(const std::string &event, Time date) noexcept;
+    /// What it's launched for (again, while it's running, see main()): comes forward, and shows the
+    /// event of a "show-event" (its ID, and the date of its occurrence).
+    void Handle(const CZ::MAppRequest &request) noexcept;
 
     /// Weeks start on (0: Sunday).
     int FirstWeekDay() noexcept;

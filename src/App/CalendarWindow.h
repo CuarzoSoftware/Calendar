@@ -68,7 +68,7 @@ public:
     void showDay(const Day &day, ViewMode mode) noexcept;
 
     /// Brought forward (another launch, a notification): shows @p event on @p date if given.
-    void present(const std::string &event, Time date) noexcept;
+    void present(const std::string &event, Time date, const std::string &activationToken = {}) noexcept;
 
     /* Selection */
 

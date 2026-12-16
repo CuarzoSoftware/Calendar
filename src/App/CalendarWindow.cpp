@@ -17,7 +17,6 @@
 #include <xkbcommon/xkbcommon-names.h>
 #include <xkbcommon/xkbcommon.h>
 #include <CZ/Core/CZKeymap.h>
-#include <CZ/Core/CZCore.h>
 #include <algorithm>
 
 using namespace CZ;
@@ -297,12 +296,12 @@ void CalendarWindow::showDay(const Day &day, ViewMode mode) noexcept
     setMode(mode);
 }
 
-void CalendarWindow::present(const std::string &event, Time date) noexcept
+void CalendarWindow::present(const std::string &event, Time date, const std::string &activationToken) noexcept
 {
     if (!mapped())
         setMapped(true);
 
-    activate();
+    activate(activationToken);
 
     if (event.empty())
         return;
@@ -1091,8 +1090,7 @@ void CalendarWindow::keyboardKeyEvent(const CZKeyboardKeyEvent &e)
         return;
 
     const uint32_t code { e.code };
-    auto keymap { CZCore::Get()->keymap() };
-    const bool ctrl { keymap && keymap->ctrl() }, alt { keymap && keymap->alt() };
+    const bool ctrl { CZKeymap::CtrlHeld() }, alt { CZKeymap::AltHeld() };
 
     // Arrows alone: the previous or next day, week, month or year
     if (!ctrl && !alt && (code == KEY_LEFT || code == KEY_RIGHT))
