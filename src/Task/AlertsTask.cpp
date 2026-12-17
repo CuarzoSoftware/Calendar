@@ -40,7 +40,8 @@ public:
         m_alarm.onClockChanged = [this](TDAlarm*){ fire(); }; // Set ahead: alerts passed meanwhile show now
 
         m_notifications->onActionInvoked.subscribe(this, [this](UInt32 id, const std::string &action){ actionInvoked(id, action); });
-        m_notifications->onClosed.subscribe(this, [this](UInt32 id, SVNotification::CloseReason){ m_shown.erase(id); });
+        m_notifications->onClosed.subscribe(this, [this](UInt32 id, SVNotification::CloseReason){ m_shown.erase(id); m_tokens.erase(id); });
+        m_notifications->onActivationToken.subscribe(this, [this](UInt32 id, const std::string &token){ m_tokens[id] = token; });
 
         readState();
         reload();
@@ -189,6 +190,20 @@ private:
         });
     }
 
+    // The activation token Gazette sent for a notification's action (the app's window comes forward)
+    std::vector<std::string> tokenEnv(UInt32 notificationId) noexcept
+    {
+        std::vector<std::string> env;
+
+        if (const auto it { m_tokens.find(notificationId) }; it != m_tokens.end())
+        {
+            env.emplace_back("XDG_ACTIVATION_TOKEN=" + it->second);
+            m_tokens.erase(it);
+        }
+
+        return env;
+    }
+
     void actionInvoked(UInt32 notificationId, const std::string &action) noexcept
     {
         const auto it { m_shown.find(notificationId) };
@@ -202,7 +217,7 @@ private:
         if (action == "default")
         {
             // Calendar shows it (the running one, or a new one)
-            CZProcess::SpawnDetached({ "cz-calendar", "--show-event", shown.event, "--date", std::to_string(shown.start) });
+            CZProcess::SpawnDetached({ "cz-calendar", "--show-event", shown.event, "--date", std::to_string(shown.start) }, tokenEnv(notificationId));
             return;
         }
 
@@ -248,6 +263,7 @@ private:
     TDAlarm m_alarm;
     std::shared_ptr<SVNotificationsClient> m_notifications { SVNotificationsClient::GetOrMake() };
     std::map<UInt32, Shown> m_shown; // Notifications shown, by id
+    std::map<UInt32, std::string> m_tokens; // Activation tokens for their next action (Gazette)
     std::vector<std::unique_ptr<TDAlarm>> m_snoozes; // Snoozed alerts (done ones dropped on the next)
 
     // Calendar saved: read again (the next alert may have changed)
