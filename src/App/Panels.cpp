@@ -575,7 +575,7 @@ SkRect HeaderBar::buttonRect(int index) const noexcept
     }
 }
 
-void HeaderBar::draw(SkCanvas &c, const SkSize &size)
+void HeaderBar::draw(SkCanvas &c, const SkSize &)
 {
     const auto scheme { colorScheme() };
     const auto &colors { Theme::ColorsOf(scheme) };

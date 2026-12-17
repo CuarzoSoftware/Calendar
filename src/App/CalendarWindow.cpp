@@ -132,7 +132,7 @@ void CalendarWindow::buildSidebar() noexcept
     sidebarButton.layout().setMargin(YGEdgeLeft, 14.f);
     sidebarButton.setChecked(true);
     sidebarButton.onClick.subscribe(this, [this](const auto &){ setSidebarShown(false); });
-    inboxButton.onClick.subscribe(this, [this](const auto &){ /* No invitations: nothing to show */ });
+    inboxButton.onClick.subscribe(this, [](const auto &){ /* No invitations: nothing to show */ });
     inboxButton.setEnabled(false);
     MHelpTag::Set(&sidebarButton, "Hide Calendar List");
     MHelpTag::Set(&inboxButton, "Notifications");
@@ -568,7 +568,7 @@ void CalendarWindow::changeOccurrence(const Selection &selection, const std::str
     const int64_t occurrenceDay { DayNumber(DayOf(o->start)) };
 
     ask("You're changing a repeating event.", "Do you want to change only this occurrence of the event, or this and all future occurrences?",
-        { "Cancel", "All Future Events", "Only This Event" }, [=, this](size_t button){
+        { "Cancel", "All Future Events", "Only This Event" }, [=](size_t button){
         if (button == 0)
             return;
 
@@ -962,7 +962,7 @@ void CalendarWindow::deleteCalendar(const std::string &id) noexcept
     const std::string message { count == 0 ? std::string("It has no events.") :
         "Its " + std::to_string(count) + (count == 1 ? " event is" : " events are") + " deleted too." };
 
-    ask("Are you sure you want to delete the calendar “" + cal->name + "”?", message, { "Cancel", "Delete" }, [this, id](size_t button){
+    ask("Are you sure you want to delete the calendar “" + cal->name + "”?", message, { "Cancel", "Delete" }, [id](size_t button){
         if (button != 1)
             return;
 
