@@ -1,5 +1,6 @@
 #include <Model/ICal.h>
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <chrono>
 #include <cstdio>
