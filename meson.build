@@ -76,6 +76,19 @@ if get_option('app')
 
     install_data('data/org.cuarzo.Calendar.desktop',
         install_dir : get_option('datadir') / 'applications')
+
+    # Its icon, today's date (e.g. in the dock): an icon plugin, loaded by the apps that show it
+    # (see CZ/AssetBroker/ABIconPlugin.h), named after the app id
+    cz_ab_dep = dependency('cz-asset-broker', fallback : ['cz-asset-broker', 'cz_asset_broker_dep'])
+
+    shared_module(
+        'org.cuarzo.Calendar',
+        sources : ['src/IconPlugin/CalendarIcon.cpp'],
+        dependencies : [cz_ab_dep, cz_core_dep, cz_skia_dep, cz_ream_dep],
+        gnu_symbol_visibility : 'hidden', # Only cz_ab_icon_plugin()
+        name_prefix : '',
+        install : true,
+        install_dir : cz_ab_dep.get_variable(pkgconfig : 'iconplugindir', internal : 'iconplugindir'))
 endif
 
 # -------------- TESTS --------------
